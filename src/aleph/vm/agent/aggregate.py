@@ -39,10 +39,12 @@ async def fetch_aggregate_settings() -> AggregateSettingsDict | None:
     url = f"{settings.API_SERVER}/api/v0/aggregates/{settings.SETTINGS_AGGREGATE_ADDRESS}.json?keys=settings"
     logger.info(f"Fetching settings aggregate from {url}")
     resp = await session.get(url)
-    resp.raise_for_status()
-
-    resp_data = await resp.json()
-    return resp_data["data"]["settings"]
+    try:
+        resp.raise_for_status()
+        resp_data = await resp.json()
+        return resp_data["data"]["settings"]
+    finally:
+        resp.release()
 
 
 async def get_aggregate_settings() -> AggregateSettingsDict | None:

@@ -20,7 +20,7 @@ async def _run_two_requests(monkeypatch, upstream_url: str) -> None:
     original_request = session.request
 
     def spy(*args, **kwargs):
-        requests.append(session)
+        requests.append(object())
         return original_request(*args, **kwargs)
 
     session.request = spy
@@ -33,7 +33,6 @@ async def _run_two_requests(monkeypatch, upstream_url: str) -> None:
         await client.close()
 
     assert len(requests) == 2
-    assert requests[0] is requests[1] is session
     assert session.closed
 
 

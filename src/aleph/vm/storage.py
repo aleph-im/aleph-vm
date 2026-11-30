@@ -39,6 +39,7 @@ from aleph.vm.hooks import current_hooks
 from aleph.vm.storage_pools import find_existing_volume, volume_path_for
 from aleph.vm.supervisor_interface.errors import FileTooLargeError
 from aleph.vm.utils import fix_message_validation, run_in_subprocess
+from aleph.vm.utils.http import get_session
 
 logger = logging.getLogger(__name__)
 DEVICE_MAPPER_DIRECTORY = "/dev/mapper"
@@ -146,8 +147,9 @@ async def download_file_in_chunks(url: str, tmp_path: Path, *, max_bytes: int | 
         sock_connect=DOWNLOAD_SOCKET_CONNECT_TIMEOUT_SECONDS,
         sock_read=DOWNLOAD_SOCKET_READ_TIMEOUT_SECONDS,
     )
-    async with aiohttp.ClientSession(timeout=timeout) as session:
-        resp = await session.get(url)
+    session = get_session()
+    resp = await session.get(url, timeout=timeout)
+    try:
         resp.raise_for_status()
 
         if max_bytes is not None and resp.content_length is not None and resp.content_length > max_bytes:
@@ -183,6 +185,8 @@ async def download_file_in_chunks(url: str, tmp_path: Path, *, max_bytes: int | 
 
         sys.stdout.write("\n")
         sys.stdout.flush()
+    finally:
+        resp.release()
 
 
 def _touch_cache_hit(local_path: Path) -> bool:
@@ -270,12 +274,15 @@ async def download_file(url: str, local_path: Path, *, max_bytes: int | None = N
 async def _fetch_aleph_message(ref: str) -> dict | None:
     """Fetch a message from the Aleph API by item_hash."""
     url = f"{settings.API_SERVER}/api/v0/messages.json?hashes={ref}"
-    async with aiohttp.ClientSession() as session:
-        resp = await session.get(url)
+    session = get_session()
+    resp = await session.get(url)
+    try:
         resp.raise_for_status()
         data = await resp.json()
         messages = data.get("messages", [])
         return messages[0] if messages else None
+    finally:
+        resp.release()
 
 
 async def _get_content_url(ref: str) -> str:
@@ -304,8 +311,9 @@ async def get_latest_amend(item_hash: str) -> str:
     # owner's security aggregate) can still update the original.
     owner = msg["content"]["address"]
     url = f"{settings.API_SERVER}/api/v0/messages.json?msgType=STORE&sort_order=-1&refs={item_hash}&owners={owner}"
-    async with aiohttp.ClientSession() as session:
-        resp = await session.get(url)
+    session = get_session()
+    resp = await session.get(url)
+    try:
         resp.raise_for_status()
         data = await resp.json()
         messages = data.get("messages", [])
@@ -314,6 +322,8 @@ async def get_latest_amend(item_hash: str) -> str:
             latest_content = latest.get("content", {})
             if latest_content.get("address") == owner and latest_content.get("ref") == item_hash:
                 return latest["item_hash"]
+    finally:
+        resp.release()
     return item_hash
 
 

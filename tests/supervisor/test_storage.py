@@ -37,7 +37,7 @@ def _build_session_mock(responses: list[dict], captured_urls: list[str] | None =
 
     response_iter = iter([_make_response(p) for p in responses])
 
-    def _get(url: str):
+    def _get(url: str, **kwargs):
         if captured_urls is not None:
             captured_urls.append(url)
         return next(response_iter)
@@ -76,7 +76,7 @@ async def test_get_latest_amend_returns_original_when_no_amend_exists():
         ]
     )
 
-    with patch("aleph.vm.storage.aiohttp.ClientSession", return_value=session):
+    with patch("aleph.vm.storage.get_session", return_value=session):
         result = await get_latest_amend(ORIGINAL_HASH)
 
     assert result == ORIGINAL_HASH
@@ -92,7 +92,7 @@ async def test_get_latest_amend_accepts_delegated_signer():
         ]
     )
 
-    with patch("aleph.vm.storage.aiohttp.ClientSession", return_value=session):
+    with patch("aleph.vm.storage.get_session", return_value=session):
         result = await get_latest_amend(ORIGINAL_HASH)
 
     assert result == AMEND_HASH
@@ -112,7 +112,7 @@ async def test_get_latest_amend_rejects_mismatched_owner():
         ]
     )
 
-    with patch("aleph.vm.storage.aiohttp.ClientSession", return_value=session):
+    with patch("aleph.vm.storage.get_session", return_value=session):
         result = await get_latest_amend(ORIGINAL_HASH)
 
     assert result == ORIGINAL_HASH
@@ -130,7 +130,7 @@ async def test_get_latest_amend_queries_by_owner_not_sender():
         captured_urls=captured_urls,
     )
 
-    with patch("aleph.vm.storage.aiohttp.ClientSession", return_value=session):
+    with patch("aleph.vm.storage.get_session", return_value=session):
         await get_latest_amend(ORIGINAL_HASH)
 
     amend_lookup_url = captured_urls[1]
@@ -138,17 +138,20 @@ async def test_get_latest_amend_queries_by_owner_not_sender():
     assert "addresses=" not in amend_lookup_url
 
 
+def _make_empty_body_response() -> MagicMock:
+    response = MagicMock()
+    response.raise_for_status = MagicMock()
+    response.content = MagicMock()
+    response.content.read = AsyncMock(return_value=b"")  # empty -> loop ends immediately
+    return response
+
+
 def _empty_body_session_mock() -> MagicMock:
     """Mock aiohttp.ClientSession that serves an immediately-empty response body."""
     session = MagicMock()
     session.__aenter__ = AsyncMock(return_value=session)
     session.__aexit__ = AsyncMock(return_value=False)
-
-    response = MagicMock()
-    response.raise_for_status = MagicMock()
-    response.content = MagicMock()
-    response.content.read = AsyncMock(return_value=b"")  # empty -> loop ends immediately
-    session.get = AsyncMock(return_value=response)
+    session.get = AsyncMock(return_value=_make_empty_body_response())
     return session
 
 
@@ -156,16 +159,18 @@ def _empty_body_session_mock() -> MagicMock:
 async def test_download_file_in_chunks_does_not_cap_total_time(tmp_path):
     """A large but steady download must not be killed by aiohttp's default total=300s timeout.
 
-    The session must be built with no total cap and a sock_read stall guard instead, so a
+    The request must be made with no total cap and a sock_read stall guard instead, so a
     legitimately slow multi-hundred-MB download from a slow gateway can still complete.
     """
     captured_timeout: list = []
 
-    def _session_factory(**kwargs):
+    async def _get(url: str, **kwargs):
         captured_timeout.append(kwargs.get("timeout"))
-        return _empty_body_session_mock()
+        return _make_empty_body_response()
 
-    with patch("aleph.vm.storage.aiohttp.ClientSession", side_effect=_session_factory):
+    session = _empty_body_session_mock()
+    session.get = AsyncMock(side_effect=_get)
+    with patch("aleph.vm.storage.get_session", return_value=session):
         await download_file_in_chunks("http://example.com/file", tmp_path / "out.part")
 
     timeout = captured_timeout[0]
