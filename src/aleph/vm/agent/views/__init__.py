@@ -510,11 +510,11 @@ async def status_check_host(request: web.Request):
 async def status_check_ipv6(request: web.Request):
     """Check that the platform has IPv6 egress connectivity"""
     timeout = aiohttp.ClientTimeout(total=2)
-    async with aiohttp.ClientSession(timeout=timeout) as session:
-        try:
-            vm_ipv6 = await status.check_ipv6(session, vm_id=ItemHash(settings.CHECK_FASTAPI_VM_ID))
-        except TimeoutError:
-            vm_ipv6 = False
+    session = get_session().raw_session
+    try:
+        vm_ipv6 = await status.check_ipv6(session, vm_id=ItemHash(settings.CHECK_FASTAPI_VM_ID), timeout=timeout)
+    except TimeoutError:
+        vm_ipv6 = False
 
     result = {"host": await check_host_egress_ipv6(), "vm": vm_ipv6}
     return web.json_response(result)

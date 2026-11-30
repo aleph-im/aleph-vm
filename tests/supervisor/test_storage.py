@@ -32,9 +32,6 @@ def _make_response(payload: dict) -> MagicMock:
 def _build_session_mock(responses: list[dict], captured_urls: list[str] | None = None) -> MagicMock:
     """Return a mock aiohttp.ClientSession that yields the given JSON responses in order."""
     session = MagicMock()
-    session.__aenter__ = AsyncMock(return_value=session)
-    session.__aexit__ = AsyncMock(return_value=False)
-
     response_iter = iter([_make_response(p) for p in responses])
 
     def _get(url: str, **kwargs):
@@ -146,15 +143,6 @@ def _make_empty_body_response() -> MagicMock:
     return response
 
 
-def _empty_body_session_mock() -> MagicMock:
-    """Mock aiohttp.ClientSession that serves an immediately-empty response body."""
-    session = MagicMock()
-    session.__aenter__ = AsyncMock(return_value=session)
-    session.__aexit__ = AsyncMock(return_value=False)
-    session.get = AsyncMock(return_value=_make_empty_body_response())
-    return session
-
-
 @pytest.mark.asyncio
 async def test_download_file_in_chunks_does_not_cap_total_time(tmp_path):
     """A large but steady download must not be killed by aiohttp's default total=300s timeout.
@@ -168,7 +156,7 @@ async def test_download_file_in_chunks_does_not_cap_total_time(tmp_path):
         captured_timeout.append(kwargs.get("timeout"))
         return _make_empty_body_response()
 
-    session = _empty_body_session_mock()
+    session = MagicMock()
     session.get = AsyncMock(side_effect=_get)
     with patch("aleph.vm.storage.get_session", return_value=session):
         await download_file_in_chunks("http://example.com/file", tmp_path / "out.part")
