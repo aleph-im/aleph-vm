@@ -61,6 +61,8 @@ if ! [[ -v container ]]; then
 
   # Later-sorting sysctl files override the packaged file at boot.
   # /etc/sysctl.conf is parsed after sysctl.d.
+  # LC_ALL is not exported: it only needs to affect the built-in [[ > ]] comparison
+  # below, which switches to byte-exact C collation.
   LC_ALL=C
   for sysctl_file in /etc/sysctl.conf /etc/sysctl.d/*.conf /run/sysctl.d/*.conf /usr/lib/sysctl.d/*.conf; do
     [ -f "$sysctl_file" ] || continue
