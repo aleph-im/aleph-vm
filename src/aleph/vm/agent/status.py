@@ -30,7 +30,10 @@ async def get_json_from_vm(
     """Get JSON from a VM running locally."""
     vm_url = assemble_vm_url(vm_id)
     url = f"{vm_url}{suffix}"
-    async with session.get(url, timeout=timeout) as resp:
+    # Passing timeout=None explicitly disables the timeout in aiohttp; only
+    # pass it when a bounded timeout was requested.
+    kwargs = {"timeout": timeout} if timeout is not None else {}
+    async with session.get(url, **kwargs) as resp:
         resp.raise_for_status()
         return await resp.json()
 
