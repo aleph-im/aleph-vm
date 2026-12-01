@@ -32,7 +32,8 @@ jobs:
           sudo chown $(whoami) /opt/packages
 
       - run: |
-          pip3 install --upgrade hatch "virtualenv<21"
+          # virtualenv 21 / filelock 4 break hatch 1.16's environment setup
+          pip3 install --upgrade hatch "virtualenv<21" "filelock<4"
 
       - run: |
           hatch build
