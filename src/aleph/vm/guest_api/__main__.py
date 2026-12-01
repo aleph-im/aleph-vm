@@ -42,7 +42,8 @@ async def create_http_session(app: web.Application) -> None:
 
 
 async def close_http_session(app: web.Application) -> None:
-    await app["http_session"].close()
+    if session := app.get("http_session"):
+        await session.close()
 
 
 async def proxy(request: web.Request):
