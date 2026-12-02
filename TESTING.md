@@ -24,7 +24,7 @@ python3 -m venv /opt/venv
 source /opt/venv/bin/activate
 
 # Inside the venv
-pip install hatch
+pip install hatch "virtualenv<21" "filelock<4"
 ```
 
 ## 3. Initialize hatch for running the tests

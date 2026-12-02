@@ -47,7 +47,11 @@ jobs:
 
       - name: Install required Python packages
         run: |
-          # virtualenv 21 / filelock 4 break hatch 1.16's environment setup
+          # virtualenv 21 / filelock 4 break hatch 1.16's environment setup.
+          # A stale filelock 4.x leaves a filelock/_soft/ package that shadows
+          # the 3.x _soft.py module; remove it before pinning.
+          sudo python3 -m pip uninstall -y filelock || true
+          python3 -m pip uninstall -y filelock || true
           python3 -m pip install --upgrade --ignore-installed hatch hatch-vcs coverage "virtualenv<21" "filelock<4"
           # Also install for root: subsequent steps (proto check, unit tests) use
           # `sudo hatch ...`, and sudo's PATH doesn't see the runner's pip-installed hatch.
