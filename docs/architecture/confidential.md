@@ -351,9 +351,10 @@ byte-identical to the pre-NUMA baseline.
 A V-PROGRAM can declare it needs NVIDIA GPUs in confidential-computing
 mode (`ConfidentialGpuRequirement` in aleph-message, `content.gpu`: an
 architecture family, a count of up to eight, an optional narrowing to
-device ids). The schema carries NVIDIA's multi-GPU ceiling; each CRN caps
-the count at what its cards validate, one on the RTX PRO 6000 Blackwell
-Server Edition. The chain from probe to verified evidence has four stages.
+device ids). The schema carries NVIDIA's multi-GPU ceiling; the
+supervisor accepts up to eight cards and the agent resolves the
+requested count against the host's available CC-mode cards.
+The chain from probe to verified evidence has four stages.
 
 **Probe.** `rust/crates/supervisor-daemon/src/gpu_cc.rs` reads the same
 BAR0 register NVIDIA's `gpu-admin-tools` reads (offset `0x590` on

@@ -2563,12 +2563,16 @@ fn cc_mode_mismatch(
     })
 }
 
-/// The SNP gate's one-card cap: a spec refusal, so it runs with the other
-/// spec checks, before any card is reset or any controller is stopped.
+/// The SNP gate's GPU-count cap: the message schema allows up to eight
+/// confidential GPUs, which is the maximum the supervisor accepts.
+const MAX_SNP_GPUS: usize = 8;
+
+/// A spec refusal, so it runs with the other spec checks, before any card
+/// is reset or any controller is stopped.
 fn ensure_snp_gpu_cap(gpus: &[AttachedGpu], wanted: crate::gpu_cc::CcMode) -> Result<(), RpcError> {
-    if wanted == crate::gpu_cc::CcMode::On && gpus.len() > 1 {
+    if wanted == crate::gpu_cc::CcMode::On && gpus.len() > MAX_SNP_GPUS {
         return Err(RpcError::InvalidBackend(format!(
-            "an SEV-SNP VM takes at most one GPU, the spec carries {}",
+            "an SEV-SNP VM takes at most {MAX_SNP_GPUS} GPUs, the spec carries {}",
             gpus.len()
         )));
     }
@@ -2815,12 +2819,12 @@ fn snp_config_slice_with(
     if !tee.kernel_cmdline.is_empty() {
         check_opaque_cmdline_gpu_tokens(state, &tee.kernel_cmdline, &spec.gpus)?;
     }
-    // One card per confidential VM: the mechanics would carry several, but
-    // only one has been validated end to end, so the cap is policy and stays
-    // until a multi-card guest has been exercised.
-    if spec.gpus.len() > 1 {
+    // The message schema caps the count at eight. Keep that as a backstop
+    // for the opaque arm, where the agent resolved the cards and the spec
+    // may come from a caller that did not go through the agent's schema.
+    if spec.gpus.len() > MAX_SNP_GPUS {
         return Err(RpcError::InvalidBackend(format!(
-            "an SEV-SNP VM takes at most one GPU, the spec carries {}",
+            "an SEV-SNP VM takes at most {MAX_SNP_GPUS} GPUs, the spec carries {}",
             spec.gpus.len()
         )));
     }
@@ -6553,9 +6557,7 @@ mod tests {
     }
 
     #[test]
-    fn snp_config_slice_refuses_more_than_one_gpu() {
-        // Policy, not a limit of the code: the BAR-total closure returns a
-        // size that fits, so the card count alone is what refuses the spec.
+    fn snp_config_slice_allows_two_gpus() {
         let harness = harness_with_gpus(vec![nvidia_card("06:00.0"), nvidia_card("07:00.0")]);
         let state = &harness.state;
         let root = state.host.settings.execution_root.clone();
@@ -6573,11 +6575,34 @@ mod tests {
             },
         ];
         let cc_on = |_: &str, _: &str| Ok(Some(crate::gpu_cc::CcMode::On));
-        match snp_config_slice_with(state, &spec, cc_on, |_| Ok(256 * (1u64 << 30))) {
+        let slice = snp_config_slice_with(state, &spec, cc_on, |_| Ok(256 * (1u64 << 20)))
+            .expect("two confidential GPUs must pass the SNP gate");
+        assert!(slice.is_some());
+    }
+
+    #[test]
+    fn snp_config_slice_refuses_more_than_max_gpus() {
+        let cards: Vec<_> = (0..=MAX_SNP_GPUS)
+            .map(|index| nvidia_card(&format!("06:{index:02x}.0")))
+            .collect();
+        let harness = harness_with_gpus(cards);
+        let state = &harness.state;
+        let root = state.host.settings.execution_root.clone();
+        let firmware = root.join("OVMF.fd");
+        std::fs::write(&firmware, b"ovmf").unwrap();
+        let mut spec = snp_spec(&hash('j'), &root, &firmware.to_string_lossy());
+        spec.gpus = (0..=MAX_SNP_GPUS)
+            .map(|index| pb::GpuConfig {
+                pci_host: format!("06:{index:02x}.0"),
+                supports_x_vga: true,
+            })
+            .collect();
+        let cc_on = |_: &str, _: &str| Ok(Some(crate::gpu_cc::CcMode::On));
+        match snp_config_slice_with(state, &spec, cc_on, |_| Ok(1)) {
             Err(RpcError::InvalidBackend(msg)) => {
-                assert!(msg.contains("at most one GPU"), "{msg}")
+                assert!(msg.contains("at most 8 GPU"), "{msg}")
             }
-            other => panic!("two GPUs must be InvalidBackend, got {other:?}"),
+            other => panic!("nine GPUs must be InvalidBackend, got {other:?}"),
         }
     }
 
@@ -11892,10 +11917,7 @@ mod tests {
             ],
         )
         .unwrap();
-        match ensure_snp_gpu_cap(&cards, crate::gpu_cc::CcMode::On) {
-            Err(RpcError::InvalidBackend(msg)) => assert!(msg.contains("at most one GPU"), "{msg}"),
-            other => panic!("got {other:?}"),
-        }
+        ensure_snp_gpu_cap(&cards, crate::gpu_cc::CcMode::On).unwrap();
         ensure_snp_gpu_cap(&cards, crate::gpu_cc::CcMode::Off).unwrap();
         ensure_snp_gpu_cap(&cards[..1], crate::gpu_cc::CcMode::On).unwrap();
     }
