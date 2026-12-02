@@ -262,9 +262,10 @@ than falling through to an unverified mount. Whichever volume actually owns
 `/sbin/init` (the workload if present, the platform rootfs otherwise) is
 chrooted into after `prepare_chroot` bind-mounts `/proc`, `/sys`, `/dev`,
 the agent's `/tmp/secrets` directory and a DNS resolv.conf into it. Before
-that init runs, `setup_firewall` loads a stateless nftables ruleset that
-drops everything inbound except loopback and `tcp dport 8443`, so the raw
-workload port is never reachable except through the attest-agent's proxy.
+that init runs, `setup_firewall` loads a stateless nftables ruleset under
+which no inbound TCP connection can be opened except to `tcp/8443`, so the
+raw workload port is never reachable except through the attest-agent's
+proxy (see "The V-PROGRAM guest firewall" below).
 The agent itself (`aleph-attest-agent --port 8443 --upstream
 http://127.0.0.1:8080`) starts just before the chroot; init then waits on
 the guest's pid and powers the VM off when it exits, so a dead workload
@@ -276,19 +277,17 @@ contract load-bearing for every image flavor: the chrooted `/sbin/init`
 confidential-instance rootfs) must not daemonize and return, or the VM
 powers off right after it starts.
 
-The daemon-side half of the roothash story is
-`rust/crates/supervisor-daemon/src/lifecycle.rs`, `snp_config_slice`. The
-wire proto has no cmdline field (frozen), so the measured cmdline is
-*derived*: the daemon reads a `{rootfs}.roothash` sidecar file next to the
-rootfs disk and splices it into
-`console=ttyS0 root=/dev/mapper/verity-root ro roothash={roothash}`; if a
-`{rootfs}.workload_roothash` sidecar also exists (written by the agent-side
-`build_vprogram_spec` in `src/aleph/vm/agent/vprogram_launch.py` from the
-V-PROGRAM message's `workload.roothash`) it appends
-` workload_roothash={hash}`. Both roothashes go verbatim into `-append`, so
-both are validated as bare hex strings before being used; a
-missing or malformed sidecar fails the spec closed (`InvalidBackend`)
-rather than booting a VM whose cmdline the publisher never measured.
+#### The V-PROGRAM guest firewall
+
+`setup_firewall` (`nix/init.sh`, `init-compose.sh`, `init-gpu.sh`) is a
+stateless nftables input chain, policy drop, since the guest kernel has no
+conntrack. It admits loopback, `tcp/8443`, TCP replies on the pinned
+ephemeral range 32768-60999 (any segment except a SYN without ACK), UDP
+from port 53 of each `/etc/resolv.conf` nameserver to that range (DNS
+replies), ICMPv4 errors (Path MTU Discovery) and the ND/PMTU ICMPv6 types.
+Guarantee: only `tcp/8443` can open a connection. UDP sources are
+spoofable, so a UDP socket in the ephemeral range can receive forged
+datagrams: workloads must not serve UDP there.
 
 ### V-PROGRAM: from message to running VM
 
