@@ -51,6 +51,9 @@ jobs:
           python3 -m pip install --upgrade --ignore-installed hatch hatch-vcs coverage "virtualenv<21"
           # Also install for root: subsequent steps (proto check, unit tests) use
           # `sudo hatch ...`, and sudo's PATH doesn't see the runner's pip-installed hatch.
+          # The runner image ships filelock 4 in /usr/local; --ignore-installed would
+          # overlay 3.x on it and leave a filelock/_soft/ package shadowing _soft.py.
+          sudo python3 -m pip uninstall -y filelock
           sudo python3 -m pip install --upgrade --ignore-installed hatch hatch-vcs coverage "virtualenv<21"
 
       - name: Test style wth ruff, black and isort
@@ -151,6 +154,8 @@ jobs:
         run: |
           # virtualenv 21 brings a breaking change that's not supported by hatch 1.16
           # The suite runs under sudo, so hatch must be importable as root.
+          # Drop the runner image's filelock 4 first, or its files shadow the 3.x install.
+          sudo python3 -m pip uninstall -y filelock
           sudo python3 -m pip install --upgrade --ignore-installed hatch hatch-vcs "virtualenv<21"
 
       - name: Install Firecracker and its guest kernel
