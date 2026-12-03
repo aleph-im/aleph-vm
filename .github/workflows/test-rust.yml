@@ -107,8 +107,7 @@ jobs:
 
       - name: Install hatch
         run: |
-          # virtualenv 21 brings a breaking change that's not supported by hatch 1.16
-          python3 -m pip install --upgrade --ignore-installed hatch hatch-vcs coverage "virtualenv<21"
+          python3 -m pip install --upgrade --ignore-installed hatch hatch-vcs coverage
 
       - name: Run the conformance suite against the Rust daemon
         env:

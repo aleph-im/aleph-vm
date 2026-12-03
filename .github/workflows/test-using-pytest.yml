@@ -47,14 +47,10 @@ jobs:
 
       - name: Install required Python packages
         run: |
-          # virtualenv 21 brings a breaking change that's not supported by hatch 1.16
-          python3 -m pip install --upgrade --ignore-installed hatch hatch-vcs coverage "virtualenv<21"
+          python3 -m pip install --upgrade --ignore-installed hatch hatch-vcs coverage
           # Also install for root: subsequent steps (proto check, unit tests) use
           # `sudo hatch ...`, and sudo's PATH doesn't see the runner's pip-installed hatch.
-          # The runner image ships filelock 4 in /usr/local; --ignore-installed would
-          # overlay 3.x on it and leave a filelock/_soft/ package shadowing _soft.py.
-          sudo python3 -m pip uninstall -y filelock
-          sudo python3 -m pip install --upgrade --ignore-installed hatch hatch-vcs coverage "virtualenv<21"
+          sudo python3 -m pip install --upgrade --ignore-installed hatch hatch-vcs coverage
 
       - name: Test style wth ruff, black and isort
         run: |
@@ -69,7 +65,7 @@ jobs:
         # sudo so it shares the root testing env with the proto-check / unit-test
         # steps below, matching their comment about env races.
         run: |
-          sudo python3 -m pip install --upgrade --ignore-installed hatch hatch-vcs coverage "virtualenv<21"
+          sudo python3 -m pip install --upgrade --ignore-installed hatch hatch-vcs coverage
           sudo hatch run testing:imports
 
       - name: Download and build required files for running tests. Copied from packaging/Makefile.
@@ -118,14 +114,14 @@ jobs:
           # variable ALEPH_VM_API_SERVER to point at another CCN.
           ALEPH_VM_API_SERVER: ${{ vars.ALEPH_VM_API_SERVER || 'https://api3.aleph.im' }}
         run: |
-          sudo python3 -m pip install --upgrade --ignore-installed hatch hatch-vcs coverage "virtualenv<21"
+          sudo python3 -m pip install --upgrade --ignore-installed hatch hatch-vcs coverage
           sudo --preserve-env=ALEPH_VM_API_SERVER hatch run testing:cov
 
       - name: Output modules used and their version
         if: ${{ !cancelled() }}
         run: |
           # re-install hatch in case previous job failed and hatch didn't get installed
-          sudo python3 -m pip install --upgrade --ignore-installed hatch hatch-vcs coverage "virtualenv<21"
+          sudo python3 -m pip install --upgrade --ignore-installed hatch hatch-vcs coverage
           sudo hatch -e testing run pip freeze
 
       - name: Upload coverage reports to Codecov
@@ -152,11 +148,8 @@ jobs:
 
       - name: Install hatch
         run: |
-          # virtualenv 21 brings a breaking change that's not supported by hatch 1.16
           # The suite runs under sudo, so hatch must be importable as root.
-          # Drop the runner image's filelock 4 first, or its files shadow the 3.x install.
-          sudo python3 -m pip uninstall -y filelock
-          sudo python3 -m pip install --upgrade --ignore-installed hatch hatch-vcs "virtualenv<21"
+          sudo python3 -m pip install --upgrade --ignore-installed hatch hatch-vcs
 
       - name: Install Firecracker and its guest kernel
         run: |
