@@ -15,6 +15,8 @@ class SevClient:
         self.certificates_dir = sev_dir / "platform"
         self.certificates_dir.mkdir(exist_ok=True, parents=True)
         self.certificates_archive = self.certificates_dir / "certs_export.cert"
+        # Carries the firmware version, which a BIOS update changes across reboots.
+        self.certificates_archive.unlink(missing_ok=True)
 
     async def sev_ctl_cmd(self, *args) -> bytes:
         """Run a command of the 'sevctl' tool."""
