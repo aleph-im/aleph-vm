@@ -6,7 +6,7 @@ in a deployed supervisor.
 import logging
 from typing import Any
 
-from aiohttp import ClientResponseError, ClientSession
+from aiohttp import ClientResponseError, ClientSession, ClientTimeout
 from aiohttp.web_exceptions import HTTPBadGateway, HTTPInternalServerError
 from aleph_message.models import ItemHash
 
@@ -20,11 +20,20 @@ def assemble_vm_url(vm_id: ItemHash) -> str:
     return f"http://{settings.SUPERVISOR_HOST}:{settings.SUPERVISOR_PORT}/vm/{vm_id}"
 
 
-async def get_json_from_vm(session: ClientSession, vm_id: ItemHash, suffix: str) -> Any:
+async def get_json_from_vm(
+    session: ClientSession,
+    vm_id: ItemHash,
+    suffix: str,
+    *,
+    timeout: ClientTimeout | None = None,
+) -> Any:
     """Get JSON from a VM running locally."""
     vm_url = assemble_vm_url(vm_id)
     url = f"{vm_url}{suffix}"
-    async with session.get(url) as resp:
+    # Passing timeout=None explicitly disables the timeout in aiohttp; only
+    # pass it when a bounded timeout was requested.
+    kwargs = {"timeout": timeout} if timeout is not None else {}
+    async with session.get(url, **kwargs) as resp:
         resp.raise_for_status()
         return await resp.json()
 
@@ -103,10 +112,15 @@ async def check_ipv4(session: ClientSession, vm_id: ItemHash) -> bool:
         return False
 
 
-async def check_ipv6(session: ClientSession, vm_id: ItemHash) -> bool:
+async def check_ipv6(
+    session: ClientSession,
+    vm_id: ItemHash,
+    *,
+    timeout: ClientTimeout | None = None,
+) -> bool:
     """Check that the VM has IPv6 connectivity."""
     try:
-        result: dict = await get_json_from_vm(session, vm_id, "/ip/6")
+        result = await get_json_from_vm(session, vm_id, "/ip/6", timeout=timeout)
         return result["result"]
     except ClientResponseError:
         return False

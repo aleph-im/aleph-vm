@@ -19,15 +19,13 @@ def _session(chunks: list[bytes], content_length: int | None):
     resp.content.read = AsyncMock(side_effect=lambda n: next(reads))
     session = MagicMock()
     session.get = AsyncMock(return_value=resp)
-    session.__aenter__ = AsyncMock(return_value=session)
-    session.__aexit__ = AsyncMock(return_value=False)
     return session, resp
 
 
 @pytest.mark.asyncio
 async def test_content_length_above_the_cap_is_refused_before_writing(tmp_path):
     session, resp = _session([b"x" * 10], content_length=10)
-    with patch("aleph.vm.storage.aiohttp.ClientSession", return_value=session):
+    with patch("aleph.vm.storage.get_session", return_value=session):
         with pytest.raises(FileTooLargeError):
             await download_file_in_chunks("http://x/f", tmp_path / "f.part", max_bytes=5)
     resp.content.read.assert_not_called()
@@ -37,7 +35,7 @@ async def test_content_length_above_the_cap_is_refused_before_writing(tmp_path):
 async def test_stream_past_the_cap_is_aborted(tmp_path):
     session, _ = _session([b"x" * 4, b"x" * 4], content_length=None)
     part = tmp_path / "f.part"
-    with patch("aleph.vm.storage.aiohttp.ClientSession", return_value=session):
+    with patch("aleph.vm.storage.get_session", return_value=session):
         with pytest.raises(FileTooLargeError):
             await download_file_in_chunks("http://x/f", part, max_bytes=5)
 
@@ -131,7 +129,7 @@ async def test_get_existing_file_streams_a_volume_larger_than_the_data_cap(mocke
     megabyte = b"x" * (1024 * 1024)
     session, _ = _session([megabyte] * 12, content_length=12 * 1024 * 1024)
 
-    with patch("aleph.vm.storage.aiohttp.ClientSession", return_value=session):
+    with patch("aleph.vm.storage.get_session", return_value=session):
         path = await storage_module.get_existing_file("ref")
 
     assert path == cache / "ref"
@@ -147,7 +145,7 @@ async def test_get_existing_file_above_the_runtime_cap_leaves_no_part(mocker, tm
     cache = _existing_file_env(mocker, tmp_path)
     session, resp = _session([b"x"], content_length=settings.MAX_RUNTIME_ARCHIVE_SIZE + 1)
 
-    with patch("aleph.vm.storage.aiohttp.ClientSession", return_value=session):
+    with patch("aleph.vm.storage.get_session", return_value=session):
         with pytest.raises(FileTooLargeError):
             await storage_module.get_existing_file("ref")
 
@@ -193,7 +191,7 @@ async def test_cache_admission_hook_runs_before_writing(tmp_path):
         seen.append((path, length, cap))
 
     with installed_hooks(AgentHooks(cache_admission=admit)):
-        with patch("aleph.vm.storage.aiohttp.ClientSession", return_value=session):
+        with patch("aleph.vm.storage.get_session", return_value=session):
             await download_file_in_chunks("http://x/f", tmp_path / "f.part")
     assert seen == [(tmp_path / "f.part", 4, None)]
 
@@ -213,7 +211,7 @@ async def test_a_download_without_a_content_length_reports_its_cap_as_a_cap(tmp_
 
     try:
         with installed_hooks(AgentHooks(cache_admission=admit)):
-            with patch("aleph.vm.storage.aiohttp.ClientSession", return_value=session):
+            with patch("aleph.vm.storage.get_session", return_value=session):
                 await download_file_in_chunks("http://x/f", tmp_path / "f.part", max_bytes=999)
     finally:
         storage_module.release_download(tmp_path / "f.part")
@@ -249,7 +247,7 @@ async def test_a_refusing_cache_admission_writes_nothing(tmp_path):
 
     session, resp = _session([b"x" * 4], content_length=4)
     with installed_hooks(AgentHooks(cache_admission=refuse)):
-        with patch("aleph.vm.storage.aiohttp.ClientSession", return_value=session):
+        with patch("aleph.vm.storage.get_session", return_value=session):
             with pytest.raises(InsufficientResourcesError):
                 await download_file_in_chunks("http://x/f", tmp_path / "f.part")
     resp.content.read.assert_not_called()

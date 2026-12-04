@@ -108,6 +108,12 @@ class RetrySession:
     def closed(self) -> bool:
         return self._session.closed
 
+    @property
+    def raw_session(self) -> aiohttp.ClientSession:
+        """The underlying ``aiohttp`` session for callers that use its
+        context-manager request API (for example the VM status checks)."""
+        return self._session
+
     async def close(self) -> None:
         await self._session.close()
 

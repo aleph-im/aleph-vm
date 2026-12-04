@@ -1,3 +1,6 @@
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import aiohttp
 import pytest
 
 from aleph.vm import haproxy
@@ -183,3 +186,19 @@ def test_write_entries_to_backend_writes_ip_verbatim(mock_haproxy_socket, tmp_pa
     assert "n8n.aleph.im 172.16.11.2\n" in content
     assert "add map" in " ".join(mock_haproxy_socket.commands)
     assert "172.16.11.2" in " ".join(mock_haproxy_socket.commands)
+
+
+@pytest.mark.asyncio
+async def test_fetch_list_releases_the_response_on_error():
+    response = MagicMock()
+    response.raise_for_status = MagicMock(
+        side_effect=aiohttp.ClientResponseError(request_info=MagicMock(), history=(), status=500, message="boom")
+    )
+    session = MagicMock()
+    session.get = AsyncMock(return_value=response)
+
+    with patch("aleph.vm.haproxy.get_session", return_value=session):
+        with pytest.raises(aiohttp.ClientResponseError):
+            await haproxy.fetch_list()
+
+    response.release.assert_called_once()

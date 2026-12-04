@@ -88,6 +88,7 @@ from aleph.vm.utils import (
     dumps_for_json,
     get_ref_from_dns,
 )
+from aleph.vm.utils.http import get_session
 from aleph.vm.version import __version__
 from aleph.vm.vm_type import VmType
 
@@ -441,33 +442,33 @@ async def status_check_fastapi(request: web.Request, vm_id: ItemHash | None = No
     fastapi_vm_id: ItemHash = vm_id or ItemHash(settings.CHECK_FASTAPI_VM_ID)
 
     try:
-        async with aiohttp.ClientSession() as session:
-            result = {
-                "index": await status.check_index(session, fastapi_vm_id),
-                "environ": await status.check_environ(session, fastapi_vm_id),
-                "messages": await status.check_messages(session, fastapi_vm_id),
-                # Using the remote account currently causes issues
-                # "post_a_message": await status.check_post_a_message(session, fastapi_vm_id),
-                # "sign_a_message": await status.check_sign_a_message(session, fastapi_vm_id),
-                "dns": await status.check_dns(session, fastapi_vm_id),
-                "ipv4": await status.check_ipv4(session, fastapi_vm_id),
-                "internet": await status.check_internet(session, fastapi_vm_id),
-                "cache": await status.check_cache(session, fastapi_vm_id),
-                "persistent_storage": await status.check_persistent_storage(session, fastapi_vm_id),
-                "error_handling": await status.check_error_raised(session, fastapi_vm_id),
+        session = get_session().raw_session
+        result = {
+            "index": await status.check_index(session, fastapi_vm_id),
+            "environ": await status.check_environ(session, fastapi_vm_id),
+            "messages": await status.check_messages(session, fastapi_vm_id),
+            # Using the remote account currently causes issues
+            # "post_a_message": await status.check_post_a_message(session, fastapi_vm_id),
+            # "sign_a_message": await status.check_sign_a_message(session, fastapi_vm_id),
+            "dns": await status.check_dns(session, fastapi_vm_id),
+            "ipv4": await status.check_ipv4(session, fastapi_vm_id),
+            "internet": await status.check_internet(session, fastapi_vm_id),
+            "cache": await status.check_cache(session, fastapi_vm_id),
+            "persistent_storage": await status.check_persistent_storage(session, fastapi_vm_id),
+            "error_handling": await status.check_error_raised(session, fastapi_vm_id),
+        }
+        if not retro_compatibility:
+            # These fields were added in the runtime running Debian 12.
+            result = result | {
+                "get_a_message": await status.check_get_a_message(session, fastapi_vm_id),
+                "lifespan": await status.check_lifespan(session, fastapi_vm_id),
+                # IPv6 requires extra work from node operators and is not required yet.
+                # "ipv6": await status.check_ipv6(session),
             }
-            if not retro_compatibility:
-                # These fields were added in the runtime running Debian 12.
-                result = result | {
-                    "get_a_message": await status.check_get_a_message(session, fastapi_vm_id),
-                    "lifespan": await status.check_lifespan(session, fastapi_vm_id),
-                    # IPv6 requires extra work from node operators and is not required yet.
-                    # "ipv6": await status.check_ipv6(session),
-                }
 
-            required_keys = {"index", "environ", "ipv4", "internet", "dns", "error_handling", "lifespan"}
-            required_ok = all(result[k] for k in required_keys if k in result)
-            return web.json_response(result, status=200 if required_ok else 503)
+        required_keys = {"index", "environ", "ipv4", "internet", "dns", "error_handling", "lifespan"}
+        required_ok = all(result[k] for k in required_keys if k in result)
+        return web.json_response(result, status=200 if required_ok else 503)
     except aiohttp.ServerDisconnectedError as error:
         return web.json_response({"error": f"Server disconnected: {error}"}, status=503)
 
@@ -509,11 +510,11 @@ async def status_check_host(request: web.Request):
 async def status_check_ipv6(request: web.Request):
     """Check that the platform has IPv6 egress connectivity"""
     timeout = aiohttp.ClientTimeout(total=2)
-    async with aiohttp.ClientSession(timeout=timeout) as session:
-        try:
-            vm_ipv6 = await status.check_ipv6(session, vm_id=ItemHash(settings.CHECK_FASTAPI_VM_ID))
-        except TimeoutError:
-            vm_ipv6 = False
+    session = get_session().raw_session
+    try:
+        vm_ipv6 = await status.check_ipv6(session, vm_id=ItemHash(settings.CHECK_FASTAPI_VM_ID), timeout=timeout)
+    except TimeoutError:
+        vm_ipv6 = False
 
     result = {"host": await check_host_egress_ipv6(), "vm": vm_ipv6}
     return web.json_response(result)

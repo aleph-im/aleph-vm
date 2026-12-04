@@ -20,9 +20,8 @@ import logging
 import socket
 from pathlib import Path
 
-import aiohttp
-
 from aleph.vm.conf import settings
+from aleph.vm.utils.http import get_session
 
 # This should match the config in haproxy.cfg
 HAPROXY_BACKENDS = [
@@ -157,13 +156,16 @@ def write_entries_to_backend(
 
 async def fetch_list(domain: str | None = None) -> list[dict]:
     """Fetch domain mappings from the aleph DNS API."""
-    async with aiohttp.ClientSession() as client:
-        resp = await client.get(
-            url=str(settings.DOMAIN_SERVICE_URL),
-            params={"crn": domain} if domain else None,
-        )
+    session = get_session()
+    resp = await session.get(
+        url=str(settings.DOMAIN_SERVICE_URL),
+        params={"crn": domain} if domain else None,
+    )
+    try:
         resp.raise_for_status()
         instances = await resp.json()
         if len(instances) == 0:
             return []
         return instances
+    finally:
+        resp.release()
