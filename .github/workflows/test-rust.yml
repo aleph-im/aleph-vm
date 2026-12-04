@@ -107,7 +107,10 @@ jobs:
 
       - name: Install hatch
         run: |
-          # virtualenv 21 / filelock 4 break hatch 1.16's environment setup
+          # virtualenv 21 / filelock 4 break hatch 1.16's environment setup.
+          # --ignore-installed skips pip's normal uninstall, so purge the
+          # stale filelock 4.x before installing the pinned 3.x.
+          python3 -m pip uninstall -y filelock || true
           python3 -m pip install --upgrade --ignore-installed hatch hatch-vcs coverage "virtualenv<21" "filelock<4"
 
       - name: Run the conformance suite against the Rust daemon

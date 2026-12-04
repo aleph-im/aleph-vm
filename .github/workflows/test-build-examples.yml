@@ -32,7 +32,9 @@ jobs:
           sudo chown $(whoami) /opt/packages
 
       - run: |
-          # virtualenv 21 / filelock 4 break hatch 1.16's environment setup
+          # virtualenv 21 / filelock 4 break hatch 1.16's environment setup.
+          # No purge needed here: this install does not use --ignore-installed,
+          # so pip replaces any existing filelock distribution cleanly.
           pip3 install --upgrade hatch "virtualenv<21" "filelock<4"
 
       - run: |
