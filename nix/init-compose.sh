@@ -62,45 +62,62 @@ fi
 
 /bin/busybox mkdir -p /mnt/root
 
-# Install a minimal guest firewall so only the attested TLS port is reachable
-# from outside the VM. Everything the workload binds (e.g. the upstream on
-# 127.0.0.1:8080, or anything it accidentally binds on 0.0.0.0) stays
-# unreachable, so a client cannot bypass the attest-agent and hit the raw app.
-# Loopback stays fully open (the agent proxies to the upstream over lo).
-#
-# The ruleset is STATELESS on purpose: for a TCP connection to the server the
-# inbound packets always carry dport 8443, so `tcp dport 8443 accept` covers the
-# whole flow without a conntrack module. Load order matches modules.dep.
-#
-# The `inet` table family filters BOTH IPv4 and IPv6 with one ruleset, so
-# `tcp dport 8443` already covers v6 connections. The icmpv6 accept rule is
-# control-plane only (no app data crosses it), but without it the firewall
-# would break IPv6 on its own: Router Advertisements refresh the SLAAC-free
-# default route's lifetime, Neighbor Solicitation/Advertisement keep
-# resolving the gateway (NUD re-probes after ~30s idle), and Packet Too Big
-# drives Path MTU Discovery. Dropping any of those silently blackholes v6
-# minutes into the VM's life, not at boot. No DHCP rules (udp 68/546): both
-# clients run with -q and exit before this firewall exists (see init
-# networking above).
+# Guest firewall (stateless; the kernel has no conntrack). Inbound TCP can
+# open a connection only on 8443 (the attest-agent); lo is open. On the
+# pinned ephemeral range it admits every TCP segment except SYN-without-ACK
+# (replies to guest-opened connections) and UDP from sport 53 of each
+# /etc/resolv.conf nameserver (DNS replies), plus ND/PMTU icmp/icmpv6.
+# UDP sources are spoofable: the workload must not serve UDP in that range.
+# Must run after prepare_chroot (final resolv.conf). Rationale and residual
+# surface: docs/architecture/confidential.md. Keep byte-identical in init.sh,
+# init-compose.sh, init-gpu.sh (tests/test_guest_firewall.py).
 setup_firewall() {
+    local port_lo port_hi key ns family dns_rules
+    port_lo=32768
+    port_hi=60999
+    echo "${port_lo} ${port_hi}" > /proc/sys/net/ipv4/ip_local_port_range \
+        || echo "init: warning: could not pin ip_local_port_range to ${port_lo}-${port_hi}"
     /bin/busybox insmod /lib/modules/nfnetlink.ko 2>&1 || echo "init: warning: insmod nfnetlink.ko failed"
     /bin/busybox insmod /lib/modules/nf_tables.ko 2>&1 || echo "init: warning: insmod nf_tables.ko failed"
-    if /bin/nft -f - <<'NFT'
+    if /bin/nft -f - <<NFT
 table inet filter {
 	chain input {
 		type filter hook input priority 0; policy drop;
 		iif "lo" accept
 		tcp dport 8443 accept
+		tcp dport ${port_lo}-${port_hi} tcp flags & (syn | ack) != syn accept
+		icmp type { destination-unreachable, time-exceeded, parameter-problem } accept
 		icmpv6 type { nd-router-advert, nd-neighbor-solicit, nd-neighbor-advert, destination-unreachable, packet-too-big, time-exceeded, parameter-problem } accept
 	}
 }
 NFT
     then
-        echo "init: firewall active (drop inbound except tcp/8443, loopback, and ND/PMTU icmpv6)"
+        echo "init: firewall active (drop inbound except tcp/8443, loopback, replies to guest-opened connections, and ND/PMTU icmp)"
     else
         echo "init: FATAL: failed to install guest firewall"
         exec /bin/busybox poweroff -f
     fi
+    dns_rules=0
+    if [ -f /etc/resolv.conf ]; then
+        while read -r key ns _; do
+            [ "$key" = nameserver ] || continue
+            if echo "$ns" | /bin/busybox grep -Eq '^[0-9]{1,3}(\.[0-9]{1,3}){3}$'; then
+                family=ip
+            elif echo "$ns" | /bin/busybox grep -Eq '^[0-9A-Fa-f:.]*:[0-9A-Fa-f:.]*$'; then
+                family=ip6
+            else
+                echo "init: warning: nameserver '${ns}' is not a plain address; no DNS replies admitted from it"
+                continue
+            fi
+            if /bin/nft add rule inet filter input "$family" saddr "$ns" udp sport 53 udp dport "${port_lo}-${port_hi}" accept; then
+                echo "init: firewall admits DNS replies from ${ns}"
+                dns_rules=$((dns_rules + 1))
+            else
+                echo "init: warning: could not admit DNS replies from ${ns}"
+            fi
+        done < /etc/resolv.conf
+    fi
+    [ "$dns_rules" -gt 0 ] || echo "init: warning: no usable nameserver in /etc/resolv.conf; DNS over UDP will get no replies"
 }
 
 # Load dm-verity kernel modules if verity is requested (platform rootfs
