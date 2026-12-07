@@ -11919,7 +11919,7 @@ mod tests {
     }
 
     #[test]
-    fn the_snp_card_cap_is_a_spec_refusal() {
+    fn snp_card_cap_accepts_up_to_max_gpus() {
         let harness = harness_with_gpu_switch(
             vec![nvidia_card("06:00.0"), nvidia_card("07:00.0")],
             switchable_probe,
@@ -11944,14 +11944,25 @@ mod tests {
         ensure_snp_gpu_cap(&cards, crate::gpu_cc::CcMode::Off).unwrap();
         ensure_snp_gpu_cap(&cards[..1], crate::gpu_cc::CcMode::On).unwrap();
 
-        let mut max_cards = vec![cards[0].clone(); MAX_SNP_GPUS];
+        let max_cards = vec![cards[0].clone(); MAX_SNP_GPUS];
         ensure_snp_gpu_cap(&max_cards, crate::gpu_cc::CcMode::On).unwrap();
-        max_cards.push(cards[1].clone());
-        match ensure_snp_gpu_cap(&max_cards, crate::gpu_cc::CcMode::On) {
+        ensure_snp_gpu_cap(&max_cards, crate::gpu_cc::CcMode::Off).unwrap();
+    }
+
+    #[test]
+    fn snp_card_cap_refuses_more_than_max_gpus() {
+        let gpu = crate::world::AttachedGpu {
+            pci_host: "06:00.0".into(),
+            device_id: String::new(),
+            supports_x_vga: true,
+        };
+        let cards = vec![gpu; MAX_SNP_GPUS + 1];
+        match ensure_snp_gpu_cap(&cards, crate::gpu_cc::CcMode::On) {
             Err(RpcError::InvalidBackend(msg)) => assert!(msg.contains("at most 8 GPU"), "{msg}"),
             other => panic!("nine confidential GPUs must be refused, got {other:?}"),
         }
-        ensure_snp_gpu_cap(&max_cards, crate::gpu_cc::CcMode::Off).unwrap();
+        ensure_snp_gpu_cap(&cards, crate::gpu_cc::CcMode::Off).unwrap();
+        ensure_snp_gpu_cap(&cards[..MAX_SNP_GPUS], crate::gpu_cc::CcMode::On).unwrap();
     }
 
     #[test]
