@@ -17,9 +17,13 @@ for the trust model and the code that implements it.
 - **Card**: NVIDIA RTX PRO 6000 Blackwell **Server Edition**, or NVIDIA
   Hopper H100/H200, PCIe or NVL. Verified end to end on an H200 NVL
   (`10de:233b`). The Workstation and Max-Q editions of the RTX PRO 6000
-  have no CC mode; only the Server Edition does. Both run in NVIDIA's
-  single-GPU passthrough CC mode (SPT in NVIDIA's documentation): one
-  whole card per VM, no MIG, no vGPU, no multi-GPU.
+  have no CC mode; only the Server Edition does. Both use NVIDIA's
+  single-GPU passthrough CC mode (SPT in NVIDIA's documentation): each
+  assigned card belongs whole to the VM, with no MIG and no vGPU. A
+  confidential VM can be given multiple such cards (up to the schema's
+  eight) when the message names them; on current big-BAR cards the summed
+  MMIO window refuses well before eight, and multi-GPU is still unvalidated
+  on hardware.
 
   **What is actually validated on hardware**: Hopper on the H200 NVL
   (`10de:233b`) with `gpu_count=1`, end to end. Blackwell and multi-GPU

@@ -98,8 +98,10 @@ def check_gpu_against_manifest(  # noqa: C901, PLR0913 -- a linear gate, one par
     The count is the capacity resolver's business: every stage below (the
     daemon's per-card gate, the summed MMIO window, the guest's per-card
     device nodes and evidence) takes as many cards as the message names, up
-    to the schema's ceiling of eight. The daemon still caps an SEV-SNP VM at
-    one card at create time, after the cards are resolved.
+    to the schema's ceiling of eight. The daemon enforces the same ceiling
+    at create time, after the cards are resolved (MAX_SNP_GPUS in
+    rust/crates/supervisor-daemon/src/lifecycle.rs); on current high-BAR
+    cards the summed MMIO window is the tighter practical limit.
     """
     if gpu is None:
         # Mirror image of the checks below: a GPU runtime measures a GPU
