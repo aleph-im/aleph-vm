@@ -6581,6 +6581,29 @@ mod tests {
     }
 
     #[test]
+    fn snp_config_slice_allows_max_gpus() {
+        let cards: Vec<_> = (0..MAX_SNP_GPUS)
+            .map(|index| nvidia_card(&format!("06:{index:02x}.0")))
+            .collect();
+        let harness = harness_with_gpus(cards);
+        let state = &harness.state;
+        let root = state.host.settings.execution_root.clone();
+        let firmware = root.join("OVMF.fd");
+        std::fs::write(&firmware, b"ovmf").unwrap();
+        let mut spec = snp_spec(&hash('j'), &root, &firmware.to_string_lossy());
+        spec.gpus = (0..MAX_SNP_GPUS)
+            .map(|index| pb::GpuConfig {
+                pci_host: format!("06:{index:02x}.0"),
+                supports_x_vga: true,
+            })
+            .collect();
+        let cc_on = |_: &str, _: &str| Ok(Some(crate::gpu_cc::CcMode::On));
+        let slice = snp_config_slice_with(state, &spec, cc_on, |_| Ok(256 * (1u64 << 20)))
+            .expect("the maximum number of confidential GPUs must pass the SNP gate");
+        assert!(slice.is_some());
+    }
+
+    #[test]
     fn snp_config_slice_refuses_more_than_max_gpus() {
         let cards: Vec<_> = (0..=MAX_SNP_GPUS)
             .map(|index| nvidia_card(&format!("06:{index:02x}.0")))
@@ -11920,6 +11943,15 @@ mod tests {
         ensure_snp_gpu_cap(&cards, crate::gpu_cc::CcMode::On).unwrap();
         ensure_snp_gpu_cap(&cards, crate::gpu_cc::CcMode::Off).unwrap();
         ensure_snp_gpu_cap(&cards[..1], crate::gpu_cc::CcMode::On).unwrap();
+
+        let mut max_cards = vec![cards[0].clone(); MAX_SNP_GPUS];
+        ensure_snp_gpu_cap(&max_cards, crate::gpu_cc::CcMode::On).unwrap();
+        max_cards.push(cards[1].clone());
+        match ensure_snp_gpu_cap(&max_cards, crate::gpu_cc::CcMode::On) {
+            Err(RpcError::InvalidBackend(msg)) => assert!(msg.contains("at most 8 GPU"), "{msg}"),
+            other => panic!("nine confidential GPUs must be refused, got {other:?}"),
+        }
+        ensure_snp_gpu_cap(&max_cards, crate::gpu_cc::CcMode::Off).unwrap();
     }
 
     #[test]
