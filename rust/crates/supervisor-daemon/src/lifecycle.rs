@@ -6575,9 +6575,12 @@ mod tests {
             },
         ];
         let cc_on = |_: &str, _: &str| Ok(Some(crate::gpu_cc::CcMode::On));
-        let slice = snp_config_slice_with(state, &spec, cc_on, |_| Ok(256 * (1u64 << 20)))
-            .expect("two confidential GPUs must pass the SNP gate");
-        assert!(slice.is_some());
+        let slice = snp_config_slice_with(state, &spec, cc_on, |hosts| {
+            Ok(hosts.len() as u64 * 256 * (1u64 << 20))
+        })
+        .expect("two confidential GPUs must pass the SNP gate")
+        .expect("an SNP spec yields a slice");
+        assert_eq!(slice.pci_mmio64_mb, Some(1024));
     }
 
     #[test]
@@ -6598,9 +6601,12 @@ mod tests {
             })
             .collect();
         let cc_on = |_: &str, _: &str| Ok(Some(crate::gpu_cc::CcMode::On));
-        let slice = snp_config_slice_with(state, &spec, cc_on, |_| Ok(256 * (1u64 << 20)))
-            .expect("the maximum number of confidential GPUs must pass the SNP gate");
-        assert!(slice.is_some());
+        let slice = snp_config_slice_with(state, &spec, cc_on, |hosts| {
+            Ok(hosts.len() as u64 * 256 * (1u64 << 20))
+        })
+        .expect("the maximum number of confidential GPUs must pass the SNP gate")
+        .expect("an SNP spec yields a slice");
+        assert_eq!(slice.pci_mmio64_mb, Some(4096));
     }
 
     #[test]
@@ -6623,9 +6629,15 @@ mod tests {
         let cc_on = |_: &str, _: &str| Ok(Some(crate::gpu_cc::CcMode::On));
         match snp_config_slice_with(state, &spec, cc_on, |_| Ok(1)) {
             Err(RpcError::InvalidBackend(msg)) => {
-                assert!(msg.contains("at most 8 GPU"), "{msg}")
+                assert!(
+                    msg.contains(&format!("at most {MAX_SNP_GPUS} GPU")),
+                    "{msg}"
+                )
             }
-            other => panic!("nine GPUs must be InvalidBackend, got {other:?}"),
+            other => panic!(
+                "{} GPUs must be InvalidBackend, got {other:?}",
+                spec.gpus.len()
+            ),
         }
     }
 
@@ -11958,8 +11970,16 @@ mod tests {
         };
         let cards = vec![gpu; MAX_SNP_GPUS + 1];
         match ensure_snp_gpu_cap(&cards, crate::gpu_cc::CcMode::On) {
-            Err(RpcError::InvalidBackend(msg)) => assert!(msg.contains("at most 8 GPU"), "{msg}"),
-            other => panic!("nine confidential GPUs must be refused, got {other:?}"),
+            Err(RpcError::InvalidBackend(msg)) => {
+                assert!(
+                    msg.contains(&format!("at most {MAX_SNP_GPUS} GPU")),
+                    "{msg}"
+                )
+            }
+            other => panic!(
+                "{} confidential GPUs must be refused, got {other:?}",
+                cards.len()
+            ),
         }
         ensure_snp_gpu_cap(&cards, crate::gpu_cc::CcMode::Off).unwrap();
         ensure_snp_gpu_cap(&cards[..MAX_SNP_GPUS], crate::gpu_cc::CcMode::On).unwrap();
