@@ -385,8 +385,9 @@ failed. The runtime manifest must also declare a `gpu` block
 (`GpuRuntimeSpec`, `src/aleph/vm/vprogram/manifest.py`); a GPU V-PROGRAM
 whose runtime has no `gpu` block is refused before staging
 (`src/aleph/vm/agent/vprogram_launch.py`), as is one whose runtime drives
-another architecture or whose count exceeds the supervisor's eight-card
-ceiling. Resolution
+another architecture. A count above the schema's eight-card ceiling is
+rejected by message validation (`MAX_CONFIDENTIAL_GPUS` in aleph-message),
+with the supervisor's `MAX_SNP_GPUS` as the create-time backstop. Resolution
 against the host's available CC-mode cards of the requested architecture,
 and the placement hold, happen in `resolve_confidential_gpus`
 (`src/aleph/vm/agent/capacity.py`), which fails with an
