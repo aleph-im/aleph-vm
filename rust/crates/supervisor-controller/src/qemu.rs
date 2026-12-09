@@ -1583,6 +1583,33 @@ mod tests {
         );
     }
 
+    #[test]
+    fn snp_gpu_args_support_the_eight_card_cap() {
+        let gpus: Vec<Gpu> = (0..8)
+            .map(|index| Gpu {
+                pci_host: format!("06:{index:02x}.0"),
+                supports_x_vga: true,
+            })
+            .collect();
+        let mut expected = Vec::new();
+        for index in 0..8 {
+            expected.extend([
+                "-device".to_string(),
+                format!(
+                    "pcie-root-port,id=rp{index},bus=pcie.0,chassis={}",
+                    index + 1
+                ),
+                "-device".to_string(),
+                format!("vfio-pci,host=06:{index:02x}.0,bus=rp{index},rombar=0"),
+            ]);
+        }
+        expected.extend([
+            "-fw_cfg".to_string(),
+            "name=opt/ovmf/X-PciMmio64Mb,string=524288".to_string(),
+        ]);
+        assert_eq!(snp_gpu_args(&gpus, Some(524288)), expected);
+    }
+
     /// A complete TDX config with the given `mrconfigid` text, memory and GPUs
     /// spliced in, for the pre-launch guard.
     fn tdx_config(mrconfigid: &str, mem_size_mb: u64, gpus: &str) -> QemuConfig {
