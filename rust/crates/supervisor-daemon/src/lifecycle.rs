@@ -2563,8 +2563,8 @@ fn cc_mode_mismatch(
     })
 }
 
-/// The SNP gate's GPU-count cap: the message schema allows up to eight
-/// confidential GPUs, which is the maximum the supervisor accepts.
+/// Mirrors aleph_message's MAX_CONFIDENTIAL_GPUS: the schema ceiling on
+/// confidential GPUs, and the maximum the supervisor accepts.
 const MAX_SNP_GPUS: usize = 8;
 
 /// A spec refusal, so it runs with the other spec checks, before any card
@@ -2820,8 +2820,10 @@ fn snp_config_slice_with(
         check_opaque_cmdline_gpu_tokens(state, &tee.kernel_cmdline, &spec.gpus)?;
     }
     // The message schema caps the count at eight. Keep that as a backstop
-    // for the opaque arm, where the agent resolved the cards and the spec
-    // may come from a caller that did not go through the agent's schema.
+    // for every SNP spec, including the opaque arm where the spec may come
+    // from a caller that did not go through the agent's schema. The derived
+    // arm is separately bounded by the canonical gpu_count range and the
+    // guest's observed-count check.
     if spec.gpus.len() > MAX_SNP_GPUS {
         return Err(RpcError::InvalidBackend(format!(
             "an SEV-SNP VM takes at most {MAX_SNP_GPUS} GPUs, the spec carries {}",
