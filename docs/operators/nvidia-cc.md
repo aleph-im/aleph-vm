@@ -21,7 +21,7 @@ for the trust model and the code that implements it.
   single-GPU passthrough CC mode (SPT in NVIDIA's documentation): each
   assigned card belongs whole to the VM, with no MIG and no vGPU. A
   confidential VM can be given multiple such cards (up to the schema's
-  eight) when the message names them; on current big-BAR cards the summed
+  eight) when the message asks for them; on current big-BAR cards the summed
   MMIO window refuses well before eight, and multi-GPU is still unvalidated
   on hardware.
 

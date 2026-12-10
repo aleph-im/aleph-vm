@@ -1584,7 +1584,7 @@ mod tests {
     }
 
     #[test]
-    fn snp_gpu_args_support_the_eight_card_cap() {
+    fn snp_gpu_args_support_eight_cards() {
         let gpus: Vec<Gpu> = (0..8)
             .map(|index| Gpu {
                 pci_host: format!("06:{index:02x}.0"),
