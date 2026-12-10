@@ -11970,6 +11970,7 @@ mod tests {
             device_id: String::new(),
             supports_x_vga: true,
         };
+        // The cap is a pure length check; repeated pci_host values are irrelevant here.
         let cards = vec![gpu; MAX_SNP_GPUS + 1];
         match ensure_snp_gpu_cap(&cards, crate::gpu_cc::CcMode::On) {
             Err(RpcError::InvalidBackend(msg)) => {
