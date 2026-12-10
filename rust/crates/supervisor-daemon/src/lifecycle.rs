@@ -2563,12 +2563,16 @@ fn cc_mode_mismatch(
     })
 }
 
-/// The SNP gate's one-card cap: a spec refusal, so it runs with the other
-/// spec checks, before any card is reset or any controller is stopped.
+/// Mirrors aleph_message's MAX_CONFIDENTIAL_GPUS: the schema ceiling on
+/// confidential GPUs, and the maximum the supervisor accepts.
+const MAX_SNP_GPUS: usize = 8;
+
+/// A spec refusal, so it runs with the other spec checks, before any card
+/// is reset or any controller is stopped.
 fn ensure_snp_gpu_cap(gpus: &[AttachedGpu], wanted: crate::gpu_cc::CcMode) -> Result<(), RpcError> {
-    if wanted == crate::gpu_cc::CcMode::On && gpus.len() > 1 {
+    if wanted == crate::gpu_cc::CcMode::On && gpus.len() > MAX_SNP_GPUS {
         return Err(RpcError::InvalidBackend(format!(
-            "an SEV-SNP VM takes at most one GPU, the spec carries {}",
+            "an SEV-SNP VM takes at most {MAX_SNP_GPUS} GPUs, the spec carries {}",
             gpus.len()
         )));
     }
@@ -2815,12 +2819,14 @@ fn snp_config_slice_with(
     if !tee.kernel_cmdline.is_empty() {
         check_opaque_cmdline_gpu_tokens(state, &tee.kernel_cmdline, &spec.gpus)?;
     }
-    // One card per confidential VM: the mechanics would carry several, but
-    // only one has been validated end to end, so the cap is policy and stays
-    // until a multi-card guest has been exercised.
-    if spec.gpus.len() > 1 {
+    // The message schema caps the count at eight. Keep that as a backstop
+    // for every SNP spec, including the opaque arm where the spec may come
+    // from a caller that did not go through the agent's schema. The derived
+    // arm is separately bounded by the canonical gpu_count range and the
+    // guest's observed-count check.
+    if spec.gpus.len() > MAX_SNP_GPUS {
         return Err(RpcError::InvalidBackend(format!(
-            "an SEV-SNP VM takes at most one GPU, the spec carries {}",
+            "an SEV-SNP VM takes at most {MAX_SNP_GPUS} GPUs, the spec carries {}",
             spec.gpus.len()
         )));
     }
@@ -6553,9 +6559,7 @@ mod tests {
     }
 
     #[test]
-    fn snp_config_slice_refuses_more_than_one_gpu() {
-        // Policy, not a limit of the code: the BAR-total closure returns a
-        // size that fits, so the card count alone is what refuses the spec.
+    fn snp_config_slice_allows_two_gpus() {
         let harness = harness_with_gpus(vec![nvidia_card("06:00.0"), nvidia_card("07:00.0")]);
         let state = &harness.state;
         let root = state.host.settings.execution_root.clone();
@@ -6573,11 +6577,69 @@ mod tests {
             },
         ];
         let cc_on = |_: &str, _: &str| Ok(Some(crate::gpu_cc::CcMode::On));
-        match snp_config_slice_with(state, &spec, cc_on, |_| Ok(256 * (1u64 << 30))) {
+        let slice = snp_config_slice_with(state, &spec, cc_on, |hosts| {
+            Ok(hosts.len() as u64 * 256 * (1u64 << 20))
+        })
+        .expect("two confidential GPUs must pass the SNP gate")
+        .expect("an SNP spec yields a slice");
+        assert_eq!(slice.pci_mmio64_mb, Some(1024));
+    }
+
+    #[test]
+    fn snp_config_slice_allows_max_gpus() {
+        let cards: Vec<_> = (0..MAX_SNP_GPUS)
+            .map(|index| nvidia_card(&format!("06:{index:02x}.0")))
+            .collect();
+        let harness = harness_with_gpus(cards);
+        let state = &harness.state;
+        let root = state.host.settings.execution_root.clone();
+        let firmware = root.join("OVMF.fd");
+        std::fs::write(&firmware, b"ovmf").unwrap();
+        let mut spec = snp_spec(&hash('j'), &root, &firmware.to_string_lossy());
+        spec.gpus = (0..MAX_SNP_GPUS)
+            .map(|index| pb::GpuConfig {
+                pci_host: format!("06:{index:02x}.0"),
+                supports_x_vga: true,
+            })
+            .collect();
+        let cc_on = |_: &str, _: &str| Ok(Some(crate::gpu_cc::CcMode::On));
+        let slice = snp_config_slice_with(state, &spec, cc_on, |hosts| {
+            Ok(hosts.len() as u64 * 256 * (1u64 << 20))
+        })
+        .expect("the maximum number of confidential GPUs must pass the SNP gate")
+        .expect("an SNP spec yields a slice");
+        assert_eq!(slice.pci_mmio64_mb, Some(4096));
+    }
+
+    #[test]
+    fn snp_config_slice_refuses_more_than_max_gpus() {
+        let cards: Vec<_> = (0..=MAX_SNP_GPUS)
+            .map(|index| nvidia_card(&format!("06:{index:02x}.0")))
+            .collect();
+        let harness = harness_with_gpus(cards);
+        let state = &harness.state;
+        let root = state.host.settings.execution_root.clone();
+        let firmware = root.join("OVMF.fd");
+        std::fs::write(&firmware, b"ovmf").unwrap();
+        let mut spec = snp_spec(&hash('j'), &root, &firmware.to_string_lossy());
+        spec.gpus = (0..=MAX_SNP_GPUS)
+            .map(|index| pb::GpuConfig {
+                pci_host: format!("06:{index:02x}.0"),
+                supports_x_vga: true,
+            })
+            .collect();
+        let cc_on = |_: &str, _: &str| Ok(Some(crate::gpu_cc::CcMode::On));
+        match snp_config_slice_with(state, &spec, cc_on, |_| Ok(1)) {
             Err(RpcError::InvalidBackend(msg)) => {
-                assert!(msg.contains("at most one GPU"), "{msg}")
+                assert!(
+                    msg.contains(&format!("at most {MAX_SNP_GPUS} GPU")),
+                    "{msg}"
+                )
             }
-            other => panic!("two GPUs must be InvalidBackend, got {other:?}"),
+            other => panic!(
+                "{} GPUs must be InvalidBackend, got {other:?}",
+                spec.gpus.len()
+            ),
         }
     }
 
@@ -11871,7 +11933,7 @@ mod tests {
     }
 
     #[test]
-    fn the_snp_card_cap_is_a_spec_refusal() {
+    fn snp_card_cap_accepts_up_to_max_gpus() {
         let harness = harness_with_gpu_switch(
             vec![nvidia_card("06:00.0"), nvidia_card("07:00.0")],
             switchable_probe,
@@ -11892,12 +11954,38 @@ mod tests {
             ],
         )
         .unwrap();
-        match ensure_snp_gpu_cap(&cards, crate::gpu_cc::CcMode::On) {
-            Err(RpcError::InvalidBackend(msg)) => assert!(msg.contains("at most one GPU"), "{msg}"),
-            other => panic!("got {other:?}"),
-        }
+        ensure_snp_gpu_cap(&cards, crate::gpu_cc::CcMode::On).unwrap();
         ensure_snp_gpu_cap(&cards, crate::gpu_cc::CcMode::Off).unwrap();
         ensure_snp_gpu_cap(&cards[..1], crate::gpu_cc::CcMode::On).unwrap();
+
+        let max_cards = vec![cards[0].clone(); MAX_SNP_GPUS];
+        ensure_snp_gpu_cap(&max_cards, crate::gpu_cc::CcMode::On).unwrap();
+        ensure_snp_gpu_cap(&max_cards, crate::gpu_cc::CcMode::Off).unwrap();
+    }
+
+    #[test]
+    fn snp_card_cap_refuses_more_than_max_gpus() {
+        let gpu = crate::world::AttachedGpu {
+            pci_host: "06:00.0".into(),
+            device_id: String::new(),
+            supports_x_vga: true,
+        };
+        // The cap is a pure length check; repeated pci_host values are irrelevant here.
+        let cards = vec![gpu; MAX_SNP_GPUS + 1];
+        match ensure_snp_gpu_cap(&cards, crate::gpu_cc::CcMode::On) {
+            Err(RpcError::InvalidBackend(msg)) => {
+                assert!(
+                    msg.contains(&format!("at most {MAX_SNP_GPUS} GPU")),
+                    "{msg}"
+                )
+            }
+            other => panic!(
+                "{} confidential GPUs must be refused, got {other:?}",
+                cards.len()
+            ),
+        }
+        ensure_snp_gpu_cap(&cards, crate::gpu_cc::CcMode::Off).unwrap();
+        ensure_snp_gpu_cap(&cards[..MAX_SNP_GPUS], crate::gpu_cc::CcMode::On).unwrap();
     }
 
     #[test]

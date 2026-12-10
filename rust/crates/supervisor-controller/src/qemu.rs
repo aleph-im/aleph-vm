@@ -1554,6 +1554,62 @@ mod tests {
         assert!(snp_gpu_args(&[], Some(1024)).is_empty());
     }
 
+    #[test]
+    fn snp_gpu_args_support_multiple_cards() {
+        let gpus = vec![
+            Gpu {
+                pci_host: "06:00.0".into(),
+                supports_x_vga: true,
+            },
+            Gpu {
+                pci_host: "07:00.0".into(),
+                supports_x_vga: true,
+            },
+        ];
+        assert_eq!(
+            snp_gpu_args(&gpus, Some(524288)),
+            vec![
+                "-device",
+                "pcie-root-port,id=rp0,bus=pcie.0,chassis=1",
+                "-device",
+                "vfio-pci,host=06:00.0,bus=rp0,rombar=0",
+                "-device",
+                "pcie-root-port,id=rp1,bus=pcie.0,chassis=2",
+                "-device",
+                "vfio-pci,host=07:00.0,bus=rp1,rombar=0",
+                "-fw_cfg",
+                "name=opt/ovmf/X-PciMmio64Mb,string=524288",
+            ]
+        );
+    }
+
+    #[test]
+    fn snp_gpu_args_support_eight_cards() {
+        let gpus: Vec<Gpu> = (0..8)
+            .map(|index| Gpu {
+                pci_host: format!("06:{index:02x}.0"),
+                supports_x_vga: true,
+            })
+            .collect();
+        let mut expected = Vec::new();
+        for index in 0..8 {
+            expected.extend([
+                "-device".to_string(),
+                format!(
+                    "pcie-root-port,id=rp{index},bus=pcie.0,chassis={}",
+                    index + 1
+                ),
+                "-device".to_string(),
+                format!("vfio-pci,host=06:{index:02x}.0,bus=rp{index},rombar=0"),
+            ]);
+        }
+        expected.extend([
+            "-fw_cfg".to_string(),
+            "name=opt/ovmf/X-PciMmio64Mb,string=524288".to_string(),
+        ]);
+        assert_eq!(snp_gpu_args(&gpus, Some(524288)), expected);
+    }
+
     /// A complete TDX config with the given `mrconfigid` text, memory and GPUs
     /// spliced in, for the pre-launch guard.
     fn tdx_config(mrconfigid: &str, mem_size_mb: u64, gpus: &str) -> QemuConfig {
