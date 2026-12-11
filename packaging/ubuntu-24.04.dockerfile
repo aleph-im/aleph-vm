@@ -14,7 +14,7 @@ RUN apt-get update && apt-get -y upgrade && apt-get install -y \
 # rustup instead of the distro cargo: plain cargo ignores
 # rust-toolchain.toml, rustup enforces the pin. The default toolchain
 # mirrors rust/rust-toolchain.toml (if they drift, rustup auto-installs the
-# toml channel below); sevctl builds with the same toolchain.
+# toml channel below); sevctl (legacy) and snphost build with the same toolchain.
 RUN curl --proto '=https' --tlsv1.2 -fsSL https://sh.rustup.rs \
     | sh -s -- -y --profile minimal --default-toolchain 1.90
 ENV PATH="/root/.cargo/bin:${PATH}"

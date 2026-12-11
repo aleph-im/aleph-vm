@@ -38,10 +38,13 @@ Note that the [4004 Series Processors do not provide SEV](https://www.amd.com/en
 ## Requirements for the CRN
 * Support must be [enabled in the computer BIOS](https://www.amd.com/content/dam/amd/en/documents/epyc-technical-docs/tuning-guides/58207-using-sev-with-amd-epyc-processors.pdf) (see Section 2.1). 
 * The kernel and platform must support SEV. (e.g Ubuntu 24.04 support it by default) 
-* [sevctl](https://github.com/virtee/sevctl) must be installed. A copy is included in the aleph-vm Debian package and installed as `/opt/sevctl`.
+* [sevctl](https://github.com/virtee/sevctl) (deprecated) and/or
+  [snphost](https://github.com/virtee/snphost) must be installed. Both are included in
+  the aleph-vm Debian package, at `/opt/sevctl` and `/opt/snphost`.
 * QEMU must be installed.
 
-Check with the `sevctl ok` command that the system is supporting AMD SEV properly,  at least:
+Check with `snphost ok` (SEV-SNP) or the deprecated `sevctl ok`
+(SEV/SEV-ES) that the system supports the expected generation.
 
 ```[ PASS ]   - Secure Encrypted Virtualization (SEV)```
 
@@ -269,7 +272,29 @@ curl -X POST -H "Content-Type: application/json" -H "Authorization: $AUTH" \
     -d "$BODY" http://localhost:4020/control/allocations
 ```
 
-## Sevctl
+## snphost and sevctl
+
+`snphost` is the maintained host utility for AMD SEV-SNP. `sevctl` is
+deprecated and remains available for the legacy SEV guest-owner workflow.
+They are not drop-in replacements:
+
+| Task | `sevctl` (legacy) | `snphost` (SNP) |
+| --- | --- | --- |
+| Platform generation | SEV, SEV-ES, SEV-SNP probe | SEV-SNP host |
+| Platform certificate chain | `sevctl export FILE` | `snphost fetch ca` + `fetch vek`, then `import` to GHCB |
+| GHCB certificate chain | no import/export | `snphost import` / `export` |
+| Guest-owner OCA and launch sessions | `generate`, `provision`, `session` | not provided |
+| Measurement / secret / VMSA build | `measurement build`, `secret build`, `vmsa` | not provided |
+| Host state | `show flags`, `show guests`, `verify` | `show tcb`, `identifier`, `guests`, `processor`, `verify certs` |
+| SNP platform config | `reset` | `config set/reset`, `commit` |
+| VLEK | not provided | `fetch`, `verify`, `vlek-load` |
+
+Aleph-VM still uses `sevctl export` for the `/about/certificates` platform
+certificate archive. `snphost export` decodes a GHCB chain instead and is not
+a direct replacement for that endpoint yet.
+
+## Sevctl (deprecated)
+
 Most operations done by `sevctl` are implemented in [aleph-sdk-python](https://github.com/aleph-im/aleph-sdk-python), either by calling it, calling the relevant endpoint
 or by reimplementing the functionality in python. Here is a primer in case you need to call it manually.
 
