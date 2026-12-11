@@ -1,3 +1,11 @@
+"""Legacy sevctl client.
+
+sevctl is deprecated in favour of snphost, which is shipped at /opt/snphost.
+This client remains because snphost does not provide a drop-in replacement for
+`sevctl export <platform-chain>`: snphost export/import operate on GHCB certificate
+chains, while /about/certificates serves the platform certificate archive.
+"""
+
 from pathlib import Path
 
 from aleph.vm.utils import run_in_subprocess

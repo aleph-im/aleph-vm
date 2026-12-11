@@ -68,6 +68,7 @@ jobs:
           dpkg --contents packaging/target/${{ matrix.artifact_name }} | grep /opt/firecracker/jailer
           dpkg --contents packaging/target/${{ matrix.artifact_name }} | grep /opt/firecracker/vmlinux.bin
           dpkg --contents packaging/target/${{ matrix.artifact_name }} | grep /opt/sevctl
+          dpkg --contents packaging/target/${{ matrix.artifact_name }} | grep /opt/snphost
           dpkg --contents packaging/target/${{ matrix.artifact_name }} | grep /opt/aleph-vm/bin/aleph-vm-supervisor
           dpkg --contents packaging/target/${{ matrix.artifact_name }} | grep /opt/aleph-vm/bin/aleph-vm-controller
           dpkg --contents packaging/target/${{ matrix.artifact_name }} | grep /usr/lib/aleph-vm/configure-dnsmasq-apparmor
@@ -297,6 +298,7 @@ jobs:
       - name: Run the sevctl command to ensure it's properly packaged and working
         run: |
           ssh root@${DROPLET_IPV4} "/opt/sevctl --version"
+          ssh root@${DROPLET_IPV4} "/opt/snphost --version"
 
       - name: Export aleph logs
         continue-on-error: true

@@ -1,5 +1,7 @@
 FROM rust:1.79.0-bookworm
 
+# rustup installs the pinned 1.90 toolchain below; snphost requires >= 1.85.
+
 # protobuf-compiler: protoc for tonic-build (rust/crates/supervisor-proto).
 RUN apt-get update && apt-get -y upgrade && apt-get install -y \
     make \
