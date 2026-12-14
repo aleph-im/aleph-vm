@@ -40,7 +40,7 @@ dependencies = [
   "eth-account~=0.10",
   "grpcio>=1.70,<1.71",      # generated _pb2_grpc.py embeds GRPC_GENERATED_VERSION=1.70.0; older installs RuntimeError on import
   "jwcrypto==1.5.6",
-  "msgpack==1.1.2",
+  "msgpack==1.2.3",
   "packaging>=23.2",
   # Fixing this protobuf dependency version to avoid getting CI errors as version 5.29.0 have this compilation issue
   "protobuf==5.29.6",
