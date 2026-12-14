@@ -295,7 +295,7 @@ jobs:
           curl -X GET -H "Content-Type: application/json" \
             "http://${DROPLET_IPV4}:4020/about/usage/system"
 
-      - name: Run the sevctl command to ensure it's properly packaged and working
+      - name: Run the sevctl/snphost commands to ensure they're properly packaged and working
         run: |
           ssh root@${DROPLET_IPV4} "/opt/sevctl --version"
           ssh root@${DROPLET_IPV4} "/opt/snphost --version"

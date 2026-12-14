@@ -44,7 +44,9 @@ Note that the [4004 Series Processors do not provide SEV](https://www.amd.com/en
 * QEMU must be installed.
 
 Check with `snphost ok` (SEV-SNP) or the deprecated `sevctl ok`
-(SEV/SEV-ES) that the system supports the expected generation.
+(SEV/SEV-ES) that the system supports the expected generation. The sample
+below is the deprecated `sevctl ok` output; `snphost ok` prints its own
+per-test PASS/SKIP/FAIL lines.
 
 ```[ PASS ]   - Secure Encrypted Virtualization (SEV)```
 
@@ -285,7 +287,7 @@ They are not drop-in replacements:
 | GHCB certificate chain | no import/export | `snphost import` / `export` |
 | Guest-owner OCA and launch sessions | `generate`, `provision`, `session` | not provided |
 | Measurement / secret / VMSA build | `measurement build`, `secret build`, `vmsa` | not provided |
-| Host state | `show flags`, `show guests`, `verify` | `show tcb`, `identifier`, `guests`, `processor`, `verify certs` |
+| Host state | `show flags`, `show guests`, `verify` | `show tcb`, `identifier`, `guests`, `verify certs` |
 | SNP platform config | `reset` | `config set/reset`, `commit` |
 | VLEK | not provided | `fetch`, `verify`, `vlek-load` |
 

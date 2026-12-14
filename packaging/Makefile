@@ -82,9 +82,11 @@ target/bin/sevctl:
 	cargo install --locked --git https://github.com/virtee/sevctl.git --rev v0.6.0 --target x86_64-unknown-linux-gnu --root ./target
 	./target/bin/sevctl -V
 
-# snphost requires Rust >= 1.85; the packaging images install the pinned 1.90 toolchain.
+# snphost requires Rust >= 1.85. SNPHOST_TOOLCHAIN must track the Rust
+# toolchain pin in rust/rust-toolchain.toml and the packaging Dockerfiles.
+SNPHOST_TOOLCHAIN ?= 1.90
 target/bin/snphost:
-	cargo +1.90 install --locked --git https://github.com/virtee/snphost.git --rev v0.9.0 --target x86_64-unknown-linux-gnu --root ./target
+	RUSTUP_TOOLCHAIN=$(SNPHOST_TOOLCHAIN) cargo install --locked --git https://github.com/virtee/snphost.git --rev v0.9.0 --target x86_64-unknown-linux-gnu --root ./target
 	./target/bin/snphost --version
 
 version:
