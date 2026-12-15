@@ -16,8 +16,8 @@ RUN curl -fsSL https://github.com/firecracker-microvm/firecracker/releases/downl
 RUN curl -fsSL -o /opt/firecracker/vmlinux.bin https://s3.amazonaws.com/spec.ccfc.min/img/quickstart_guide/x86_64/kernels/vmlinux.bin
 
 # Link binaries on version-agnostic paths:
-RUN ln /opt/firecracker/release-*/firecracker-v* /opt/firecracker/firecracker
-RUN ln /opt/firecracker/release-*/jailer-v* /opt/firecracker/jailer
+RUN ln /opt/firecracker/release-*/firecracker-v*[!.debug] /opt/firecracker/firecracker
+RUN ln /opt/firecracker/release-*/jailer-v*[!.debug] /opt/firecracker/jailer
 
 RUN pip3 install typing-extensions 'aleph-message~=1.0.1'
 

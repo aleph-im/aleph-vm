@@ -67,8 +67,8 @@ mkdir /opt/firecracker
 curl -fsSL https://github.com/firecracker-microvm/firecracker/releases/download/v1.18.0/firecracker-v1.18.0-x86_64.tgz | tar -xz --no-same-owner --directory /opt/firecracker
 
 # Link binaries on version-agnostic paths:
-ln /opt/firecracker/release-*/firecracker-v* /opt/firecracker/firecracker
-ln /opt/firecracker/release-*/jailer-v* /opt/firecracker/jailer
+ln /opt/firecracker/release-*/firecracker-v*[!.debug] /opt/firecracker/firecracker
+ln /opt/firecracker/release-*/jailer-v*[!.debug] /opt/firecracker/jailer
 ```
 
 ### 2.d. Clone this repository on the host machine and enter it.
