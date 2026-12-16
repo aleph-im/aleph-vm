@@ -46,18 +46,19 @@ debian-package-code:
 	build_venv/bin/pip install --no-cache-dir  --progress-bar off --target ./aleph-vm/opt/aleph-vm/ 'aleph-message==1.7' 'eth-account~=0.10' 'sentry-sdk==2.8' 'aleph-superfluid~=0.2.1' 'sqlalchemy[asyncio]>=2' 'aiosqlite==0.19' 'alembic==1.13.1' 'aiohttp-cors~=0.7.0' 'pydantic-settings~=2.6.1' 'solathon==1.0.7' 'protobuf==5.29.6' 'grpcio>=1.70,<1.71' 'redis>=4.2' 'legacy-cgi>=1.0'
 	build_venv/bin/python3 -m compileall ./aleph-vm/opt/aleph-vm/
 
-debian-package-resources: firecracker-bins vmlinux target/bin/sevctl
+debian-package-resources: firecracker-bins vmlinux target/bin/sevctl target/bin/snphost
 	rm -fr ./aleph-vm/opt/firecracker
 	mkdir -p ./aleph-vm/opt/firecracker
 	cp -pr ./target/vmlinux.bin ./aleph-vm/opt/firecracker/
 	cp -pr ./target/firecracker ./aleph-vm/opt/firecracker/
 	cp -pr ./target/jailer ./aleph-vm/opt/firecracker/
 	cp -pr ./target/bin/sevctl ./aleph-vm/opt/sevctl
+	cp -pr ./target/bin/snphost ./aleph-vm/opt/snphost
 
 firecracker-bins: target-dir build-dir
 	mkdir -p ./build/firecracker-release
 	# Download latest release
-	curl -fsSL https://github.com/firecracker-microvm/firecracker/releases/download/v1.15.1/firecracker-v1.15.1-x86_64.tgz | tar -xz --no-same-owner --directory ./build/firecracker-release
+	curl -fsSL https://github.com/firecracker-microvm/firecracker/releases/download/v1.18.0/firecracker-v1.18.0-x86_64.tgz | tar -xz --no-same-owner --directory ./build/firecracker-release
 	# Copy binaries:
 	cp ./build/firecracker-release/release-v*/firecracker-v*[!.debug] ./target/firecracker
 	cp ./build/firecracker-release/release-v*/jailer-v*[!.debug] ./target/jailer
@@ -76,9 +77,17 @@ gpu-admin-tools: build-dir
 	git clone -q https://github.com/NVIDIA/gpu-admin-tools ./build/gpu-admin-tools
 	git -C ./build/gpu-admin-tools checkout -q $(GPU_ADMIN_TOOLS_REV)
 
+# Deprecated: kept for the legacy SEV guest-owner workflow. New hosts use snphost.
 target/bin/sevctl:
 	cargo install --locked --git https://github.com/virtee/sevctl.git --rev v0.6.0 --target x86_64-unknown-linux-gnu --root ./target
 	./target/bin/sevctl -V
+
+# snphost requires Rust >= 1.85. SNPHOST_TOOLCHAIN must track the Rust
+# toolchain pin in rust/rust-toolchain.toml and the packaging Dockerfiles.
+SNPHOST_TOOLCHAIN ?= 1.90
+target/bin/snphost:
+	RUSTUP_TOOLCHAIN=$(SNPHOST_TOOLCHAIN) cargo install --locked --git https://github.com/virtee/snphost.git --rev v0.9.0 --target x86_64-unknown-linux-gnu --root ./target
+	./target/bin/snphost --version
 
 version:
 	python3 ./version_from_git.py --inplace deb aleph-vm/DEBIAN/control
