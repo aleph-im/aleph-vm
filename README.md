@@ -69,8 +69,9 @@ You can synchronize changes to the remote server using tools like `rsync` or PyC
 
 ## Remote Development Deployment
 
-To deploy aleph-vm for development on a remote server, we start with the Debian package as it includes essential binaries like `firecracker` and `sevctl`, system
-   configuration, and dependencies.
+To deploy aleph-vm for development on a remote server, we start with the Debian
+package: it includes essential binaries such as `firecracker`, `snphost`, and the
+deprecated `sevctl`, plus system configuration and dependencies.
 
 1. **Run the vm-connector.**
 

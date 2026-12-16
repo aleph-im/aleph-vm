@@ -61,6 +61,7 @@ jobs:
           dpkg --contents packaging/target/${{ matrix.artifact_name }} | grep /opt/firecracker/jailer
           dpkg --contents packaging/target/${{ matrix.artifact_name }} | grep /opt/firecracker/vmlinux.bin
           dpkg --contents packaging/target/${{ matrix.artifact_name }} | grep /opt/sevctl
+          dpkg --contents packaging/target/${{ matrix.artifact_name }} | grep /opt/snphost
 
       - uses: actions/upload-artifact@v4
         with:

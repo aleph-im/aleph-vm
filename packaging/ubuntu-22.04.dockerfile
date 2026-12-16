@@ -22,7 +22,7 @@ RUN curl -fsSL -o /tmp/protoc.zip \
 # rust-toolchain.toml, rustup enforces the pin (jammy's rustc is also too
 # old for edition 2024). The default toolchain mirrors
 # rust/rust-toolchain.toml (if they drift, rustup auto-installs the toml
-# channel below); sevctl builds with the same toolchain.
+# channel below); sevctl (legacy) and snphost build with the same toolchain.
 RUN curl --proto '=https' --tlsv1.2 -fsSL https://sh.rustup.rs \
     | sh -s -- -y --profile minimal --default-toolchain 1.90
 ENV PATH="/root/.cargo/bin:${PATH}"
