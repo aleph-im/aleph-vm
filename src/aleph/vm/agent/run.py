@@ -463,12 +463,15 @@ async def _retire_after_create_failure(
     directory as an orphan and purge it after VOLUME_CREATE_GUARD, which is
     why this is RECREATE and not a records-only teardown.
 
-    The kept record is a known phantom: it describes a VM that is not
-    running, and it counts in CapacityManager's committed memory and vCPU
-    sums (see ``_committed_resources``) until the next allocation cycle
-    replaces or retires it. It never blocks the retry of its own create,
-    which admits through ``check_message`` with ``exclude_vm_hash`` set, but
-    it does hold capacity against other VMs in the meantime. Straightening that out
+    For a persistent record the kept record is a known phantom: it describes
+    a VM that is not running, and it keeps counting in CapacityManager's
+    committed memory and vCPU sums (see ``_committed_resources``) until the
+    next allocation cycle replaces or retires it. For a non-persistent record
+    RECREATE releases the reservation while keeping the record and disks, so
+    the stopped VM does not count against the program bucket. Either way the
+    record never blocks the retry of its own create, which admits through
+    ``check_message`` with ``exclude_vm_hash`` set; a persistent phantom does
+    hold capacity against other VMs in the meantime. Straightening that out
     means a record lifecycle that separates "allocated" from "running",
     which is not this work.
 
@@ -533,8 +536,9 @@ async def create_vm_execution(
 
     ``recreate`` says the caller is building again a VM this node already
     holds, so admission may skip the memory and vCPU checks when the registry
-    turns out to hold the hash. Only a caller that knows this (the convergence
-    loop, the operator's reboot and reinstall) sets it.
+    holds the hash and its record still holds a reservation. Only a caller
+    that knows this (the convergence loop, the operator's reboot and reinstall)
+    sets it.
     """
     # Read before the branches below record anything. Each of them records the
     # VM before it admits it, so by admission time the registry always holds
@@ -918,9 +922,10 @@ async def _ensure_program_vm(
                     capacity.check_message(content, exclude_vm_hash=vm_hash)
                     spec, resources = await build_program_create_vm_spec(vm_hash, content)
                     await create_vm_with_ipv6(supervisor, spec)
-                except Exception:
-                    # No VM is running yet: restore the record this attempt
-                    # replaced, or drop the freshly reserved one.
+                except BaseException:
+                    # No VM is running yet (including client-disconnect
+                    # cancellation): restore the record this attempt replaced,
+                    # or drop the freshly reserved one.
                     if previous_record is None:
                         registry.forget(vm_hash)
                     else:

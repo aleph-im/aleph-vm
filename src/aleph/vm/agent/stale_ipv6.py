@@ -99,9 +99,9 @@ async def _retire_on_demand_if_stale(
     vm_hash: ItemHash,
     *,
     supervisor: Supervisor,
+    registry: AgentVmRegistry,
     expiry: ExpiryManager,
     update_watcher: UpdateWatcher,
-    program_client: ProgramGuestClient,
 ) -> bool:
     """Retire an on-demand program still running on a stale address, judged
     afresh under the create lock. False when it no longer is."""
@@ -118,8 +118,7 @@ async def _retire_on_demand_if_stale(
             return False
         expiry.cancel(vm_id)
         update_watcher.cancel(vm_id)
-        await retire_vm(vm_hash, RetireReason.RECREATE, supervisor=supervisor)
-        await program_client.forget(vm_id)
+        await retire_vm(vm_hash, RetireReason.RECREATE, supervisor=supervisor, registry=registry)
         return True
 
 
@@ -229,14 +228,14 @@ async def rebuild_stale_vms_once(
                 retired = await _retire_on_demand_if_stale(
                     vm_hash,
                     supervisor=supervisor,
+                    registry=registry,
                     expiry=expiry,
                     update_watcher=update_watcher,
-                    program_client=program_client,
                 )
                 if not retired:
                     report.skipped.append(vm_id)
                     continue
-                registry.release_reservation(vm_hash)
+                await program_client.forget(vm_id)
                 logger.info(
                     "Retired on-demand %s off stale IPv6 network %s; its next request recreates it", vm_id, old_network
                 )

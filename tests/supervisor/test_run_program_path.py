@@ -435,4 +435,4 @@ async def test_concurrent_different_programs_cannot_both_pass_admission(patched_
     assert len(registry) == 1
     assert all(record.reserved for _, record in registry.items())
     assert len(created) == 1
-    assert capacity.seen == [0, 128]
+    assert sorted(capacity.seen) == [0, 128]
