@@ -28,13 +28,19 @@ logger = logging.getLogger(__name__)
 @dataclass
 class AgentVmRecord:
     """What the agent remembers about one VM: the (updated) message, the
-    original message it was derived from, and whether the agent started it
-    persistent. Used by agent-only consumers such as operator-API owner-auth,
-    billing, and update-watching."""
+    original message it was derived from, whether the agent started it
+    persistent, and whether it still holds a capacity reservation.
+
+    ``reserved`` is false for an on-demand program that was retired as
+    RECREATE (idle reap, update, stop): the record stays for owner auth,
+    storage and port retention, but the stopped VM no longer occupies its
+    memory slot. Persistent records keep their reservation through a
+    recreate, since they are expected to come back on their own."""
 
     message: ExecutableContent
     original: ExecutableContent
     persistent: bool = False
+    reserved: bool = True
 
     @property
     def uses_payment_stream(self) -> bool:
@@ -81,6 +87,12 @@ class AgentVmRegistry(RecordLookup):
     def get(self, vm_hash: ItemHash) -> AgentVmRecord | None:
         return self._records.get(vm_hash)
 
+    def release_reservation(self, vm_hash: ItemHash) -> None:
+        """Keep the record but drop its capacity commitment."""
+        record = self._records.get(vm_hash)
+        if record is not None:
+            record.reserved = False
+
     def forget(self, vm_hash: ItemHash) -> None:
         self._records.pop(vm_hash, None)
 
@@ -99,6 +111,11 @@ async def rehydrate_registry(registry: AgentVmRegistry) -> int:
 
     ExecutionRecords are the agent's own persisted knowledge (newest first);
     the supervisor's config-reattach is independent (design doc section 5).
+
+    Only a persistent record keeps its capacity reservation across a restart:
+    a non-persistent program record is retained for its message, owner and
+    storage, but a fresh agent process no longer serves that VM and must
+    re-admit it on its next request.
     """
     count = 0
     for db_record in await get_execution_records():
@@ -117,7 +134,10 @@ async def rehydrate_registry(registry: AgentVmRegistry) -> int:
         except Exception:
             logger.warning("Skipping unparseable execution record for %s", db_record.vm_hash, exc_info=True)
             continue
-        registry.record(vm_hash, message=message, original=original, persistent=bool(db_record.persistent))
+        persistent = bool(db_record.persistent)
+        registry.record(vm_hash, message=message, original=original, persistent=persistent)
+        if not persistent:
+            registry.release_reservation(vm_hash)
         count += 1
     return count
 

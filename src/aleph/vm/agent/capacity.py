@@ -7,8 +7,9 @@ The agent is the supervisor's single client, so this in-memory ledger is
 consistent by construction.
 
 Committed memory/vCPU figures come from the agent's own registry (records are
-created at create and forgotten at delete); GPU inventory and current
-attachments come from the supervisor's HostInfo.
+reserved at create, released when an on-demand program is retired as RECREATE,
+and forgotten at delete); GPU inventory and current attachments come from the
+supervisor's HostInfo.
 """
 
 from __future__ import annotations
@@ -535,9 +536,11 @@ class CapacityManager(PlanAdmission):
     def check_recreate(self, content: ExecutableContent, *, vm_hash: ItemHash) -> None:
         """Admission for building again a VM this node already holds a record for.
 
-        Memory and vCPUs are not judged. The record is still in the registry,
-        so they are still committed: the reservation was made when the VM was
-        first admitted and nothing gave it back when the guest died. Judging
+        Memory and vCPUs are not judged. The persistent record is still in the
+        registry and still reserved: the reservation was made when the VM was
+        first admitted and nothing gave it back when the guest died. An
+        on-demand program whose reservation was released is not a rebuild and
+        goes through the full check instead. Judging
         the rebuild against the headroom that record is already subtracted
         from charges the same VM twice, and on a node that sits over its caps
         for historical reasons it refuses every rebuild, stranding a VM for
@@ -930,10 +933,11 @@ class CapacityManager(PlanAdmission):
     def _record_commitment(self, vm_hash: ItemHash) -> tuple[int, int, int] | None:
         """What this VM's registry record adds to (instance, program, vcpus).
 
-        None when there is no record, or one with no resources to speak of.
+        None when there is no record, or one that is not reserving capacity or
+        has no resources to speak of.
         """
         record = self.registry.get(vm_hash)
-        if record is None or not record.message.resources:
+        if record is None or not record.reserved or not record.message.resources:
             return None
         resources = record.message.resources
         if is_instance_bucket(record.message):
@@ -984,20 +988,22 @@ class CapacityManager(PlanAdmission):
     def _committed_resources(self, excluded: Collection[ItemHash]) -> tuple[int, int, int]:
         """(committed_instance_memory_mib, committed_program_memory_mib,
         committed_vcpus) summed over the registry, skipping the records of
-        ``excluded`` (see ``check_capacity`` and ``simulate``).
+        ``excluded`` (see ``check_capacity`` and ``simulate``) and records that
+        no longer hold a reservation.
 
-        A record is not proof that a VM runs. A create that fails against
-        volumes that already existed retires RECREATE and deliberately keeps
-        its record (``run._retire_after_create_failure``), so the sums here
-        can include a VM that never started, until the next allocation cycle
-        replaces or retires it. That is conservative (it under-admits, never
-        over-admits) and it never blocks the retry of that VM's own create,
-        which excludes its own hash."""
+        An on-demand program retired as RECREATE keeps its record for owner
+        auth, ports and storage but releases its reservation, so idle-reaped
+        programs never accumulate against the program bucket. A persistent
+        create that fails against volumes that already existed also retires
+        RECREATE and keeps its reservation (``run._retire_after_create_failure``),
+        so the sums can include a VM that never started; that is conservative
+        (it under-admits, never over-admits) and it never blocks the retry of
+        that VM's own create, which excludes its own hash."""
         committed_instance_memory_mib = 0
         committed_program_memory_mib = 0
         committed_vcpus = 0
         for vm_hash, record in tuple(self.registry.items()):
-            if vm_hash in excluded:
+            if vm_hash in excluded or not record.reserved:
                 continue
             resources = record.message.resources
             memory = resources.memory

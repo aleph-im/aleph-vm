@@ -339,12 +339,15 @@ handler that is about to serve a VM cancels its pending timer first
 re-arms a fresh one in the request's `finally` block, so a timer only ever
 fires after a VM has sat idle for the full window with no intervening
 request. When it fires, `_expire` reaps the VM through
-`retire_vm(vm_hash, RetireReason.RECREATE, supervisor=self.supervisor)`
-(`src/aleph/vm/agent/vm/retire.py`): RECREATE keeps the registry record,
-port mappings and volumes, and only calls `supervisor.delete_vm(vm_id,
-keep_port_mappings=True)` underneath for its quiescence effect (`DeleteVm`
-never touches storage, see "Storage ownership" below), so the program is
-recreated against the same volumes on its next request. Each timer task removes only its own dict
+`retire_vm(vm_hash, RetireReason.RECREATE, supervisor=self.supervisor,
+registry=self.registry)` (`src/aleph/vm/agent/vm/retire.py`): RECREATE keeps
+the registry record, port mappings and volumes, and only calls
+`supervisor.delete_vm(vm_id, keep_port_mappings=True)` underneath for its
+quiescence effect (`DeleteVm` never touches storage, see "Storage ownership"
+below), so the program is recreated against the same volumes on its next
+request. For a non-persistent record it also releases the capacity
+reservation: the idle program stops counting against the program bucket, and
+its next request re-admits it. Each timer task removes only its own dict
 entry on exit (a current-task identity check in the `finally`), so a
 concurrent re-schedule that already replaced the entry is never clobbered,
 and `VmNotFoundError` during the reap is treated as success (the VM is
@@ -456,7 +459,7 @@ site that does not say what it means is how disks leaked in the first place.
 
 | Reason | Volumes | Registry, ports | Session, staging, backups |
 |--------|---------|-----------------|---------------------------|
-| `RECREATE` | untouched | kept | untouched |
+| `RECREATE` | untouched | kept; non-persistent reservation released | untouched |
 | `GONE` | `reap`: purged; `keep`: marked reclaimable | dropped | removed |
 | `ERASE` | purged, whatever the policy | dropped | removed |
 | `FAILED_CREATE` | purged, whatever the policy | dropped | removed |

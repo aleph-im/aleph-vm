@@ -152,6 +152,24 @@ def test_committed_memory_from_registry_is_bucketed(mocker):
         manager.check_capacity(memory_mib=2048, vcpus=1, disk_mib=0, is_instance=False)
 
 
+def test_unreserved_program_record_does_not_commit_memory(mocker):
+    """An idle-released on-demand program keeps its registry record for
+    owner/storage/port retention but no longer occupies the program bucket."""
+    _patch_host(mocker, memory_bytes=16 * 1024 * 1024 * 1024, cores=16)
+    mocker.patch.object(settings, "HOST_MEMORY_RESERVED_MIB", 2048)
+    mocker.patch.object(settings, "PROGRAM_MEMORY_RESERVED_MIB", 4096)
+
+    registry = AgentVmRegistry()
+    program_message = SimpleNamespace(resources=SimpleNamespace(memory=4096, vcpus=1))
+    registry.record("p" * 64, message=program_message, original=program_message, persistent=False)
+    registry.release_reservation("p" * 64)
+    manager = _manager(registry=registry)
+
+    assert manager._committed_resources(()) == (0, 0, 0)
+    assert manager.headroom()["program_memory_mib"] == 4096
+    assert manager.check_capacity(memory_mib=4096, vcpus=1, disk_mib=0, is_instance=False) is None
+
+
 def test_committed_vprogram_memory_uses_instance_bucket(mocker):
     # Regression: a V-PROGRAM is admitted against the instance bucket
     # (run.py passes is_instance=True), so a *running* V-PROGRAM's memory must

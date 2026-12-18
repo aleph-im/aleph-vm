@@ -1,6 +1,7 @@
 """run._ensure_program_vm: the supervisor-driven program get-or-create."""
 
 import asyncio
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
@@ -183,18 +184,19 @@ async def test_recreates_unconfigured_running_vm(patched_build, monkeypatch):
     program_client = FakeProgramClient(ready=False)
     retire = AsyncMock()
     monkeypatch.setattr(run_module, "retire_vm", retire)
+    registry = AgentVmRegistry()
 
     await run_module._ensure_program_vm(
         VM_HASH,
         _content(),
         _content(),
         supervisor=supervisor,
-        registry=AgentVmRegistry(),
+        registry=registry,
         capacity=_fake_capacity(),
         program_client=program_client,
     )
 
-    retire.assert_awaited_once_with(VM_HASH, RetireReason.RECREATE, supervisor=supervisor)
+    retire.assert_awaited_once_with(VM_HASH, RetireReason.RECREATE, supervisor=supervisor, registry=registry)
     supervisor.delete_vm.assert_not_awaited()
     supervisor.create_vm.assert_awaited_once()
     assert program_client.setups == [VM_ID]
@@ -305,6 +307,7 @@ async def test_admission_runs_before_the_download(patched_build):
     )
     content = _content()
     capacity = _fake_capacity(refuse=True)
+    registry = AgentVmRegistry()
 
     with pytest.raises(web.HTTPServiceUnavailable):
         await run_module._ensure_program_vm(
@@ -312,7 +315,7 @@ async def test_admission_runs_before_the_download(patched_build):
             content,
             _content(),
             supervisor=supervisor,
-            registry=AgentVmRegistry(),
+            registry=registry,
             capacity=capacity,
             program_client=FakeProgramClient(),
         )
@@ -320,3 +323,116 @@ async def test_admission_runs_before_the_download(patched_build):
     capacity.check_message.assert_called_once_with(content, exclude_vm_hash=VM_HASH)
     patched_build.assert_not_awaited()
     supervisor.create_vm.assert_not_awaited()
+    assert registry.get(VM_HASH) is None
+
+
+@pytest.mark.asyncio
+async def test_refused_recreate_restores_the_unreserved_record(patched_build):
+    """An idle-released on-demand record is kept for its owner, ports and
+    storage. A refused re-admission must restore it unreserved instead of
+    dropping it or leaving it committed."""
+    supervisor = SimpleNamespace(
+        get_vm=AsyncMock(side_effect=VmNotFoundError(VM_ID)),
+        create_vm=AsyncMock(),
+        delete_vm=AsyncMock(),
+    )
+    content = _content()
+    original = _content()
+    registry = AgentVmRegistry()
+    previous = registry.record(VM_HASH, message=content, original=original, persistent=False)
+    registry.release_reservation(VM_HASH)
+    capacity = _fake_capacity(refuse=True)
+
+    with pytest.raises(web.HTTPServiceUnavailable):
+        await run_module._ensure_program_vm(
+            VM_HASH,
+            content,
+            original,
+            supervisor=supervisor,
+            registry=registry,
+            capacity=capacity,
+            program_client=FakeProgramClient(),
+        )
+
+    restored = registry.get(VM_HASH)
+    assert restored == previous
+    assert restored is not None and restored.persistent is False and restored.reserved is False
+
+
+@pytest.mark.asyncio
+async def test_concurrent_different_programs_cannot_both_pass_admission(patched_build):
+    """Two requests for different on-demand programs race through separate
+    hashes; their shared reservation must be recorded before admission so the
+    second check sees the first's pending VM and cannot overcommit."""
+    hash_a = ItemHash("aa" * 32)
+    hash_b = ItemHash("bb" * 32)
+    content_a = _content()
+    content_b = _content()
+    content_a.resources.memory = 128
+    content_b.resources.memory = 128
+    content_a.resources.vcpus = 1
+    content_b.resources.vcpus = 1
+
+    registry = AgentVmRegistry()
+
+    class RegistryCapacity:
+        def __init__(self) -> None:
+            self.seen: list[int] = []
+
+        def check_message(self, content, *, exclude_vm_hash=None) -> None:
+            committed = sum(
+                record.message.resources.memory
+                for vm_hash, record in registry.items()
+                if vm_hash != exclude_vm_hash and record.reserved
+            )
+            self.seen.append(committed)
+            if committed + content.resources.memory > 128:
+                msg = "program bucket full"
+                raise InsufficientResourcesError(msg)
+
+        async def resolve_gpus(self, *_args, **_kwargs):
+            return []
+
+    capacity = RegistryCapacity()
+    created: dict[str, bool] = {}
+
+    async def get_vm(vm_id: VmId):
+        if str(vm_id) in created:
+            return replace(_info(VmStatus.RUNNING), vm_id=vm_id)
+        raise VmNotFoundError(vm_id)
+
+    async def create_vm(spec: CreateVmSpec):
+        await asyncio.sleep(0)
+        created[str(spec.vm_id)] = True
+        return replace(_info(VmStatus.RUNNING), vm_id=spec.vm_id)
+
+    supervisor = SimpleNamespace(get_vm=get_vm, create_vm=create_vm, delete_vm=AsyncMock())
+
+    async def slow_build(vm_hash, content):
+        await asyncio.sleep(0)
+        return replace(_spec(), vm_id=VmId(str(vm_hash)), memory_mib=content.resources.memory), SimpleNamespace()
+
+    patched_build.side_effect = slow_build
+
+    results = await asyncio.gather(
+        *(
+            run_module._ensure_program_vm(
+                vm_hash,
+                content,
+                content,
+                supervisor=supervisor,
+                registry=registry,
+                capacity=capacity,
+                program_client=FakeProgramClient(),
+            )
+            for vm_hash, content in ((hash_a, content_a), (hash_b, content_b))
+        ),
+        return_exceptions=True,
+    )
+
+    assert sum(isinstance(result, VmInfo) for result in results) == 1
+    assert sum(isinstance(result, web.HTTPServiceUnavailable) for result in results) == 1
+    assert len(registry) == 1
+    assert all(record.reserved for _, record in registry.items())
+    assert len(created) == 1
+    assert capacity.seen == [0, 128]

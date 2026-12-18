@@ -155,12 +155,13 @@ async def retire_vm(
     everything the agent holds for it: registry record, DB records, volumes,
     session and staging directories, backups.
 
-    RECREATE stops after the quiesce (port mappings kept, storage untouched).
-    Every other reason drops the records and the side directories; GONE
-    applies VOLUME_RETENTION to the volumes, ERASE and FAILED_CREATE purge
-    them regardless (retention protects against administrative deletion,
-    not against the owner's own request, and a VM that never ran has nothing
-    worth keeping).
+    RECREATE stops after the quiesce (port mappings kept, storage untouched)
+    and releases the capacity reservation of a non-persistent record, whose
+    stopped VM no longer occupies its memory slot. Every other reason drops
+    the records and the side directories; GONE applies VOLUME_RETENTION to
+    the volumes, ERASE and FAILED_CREATE purge them regardless (retention
+    protects against administrative deletion, not against the owner's own
+    request, and a VM that never ran has nothing worth keeping).
     """
     vm_id = VmId(str(vm_hash))
     # An export in flight holds the host's migration slot and is compressing
@@ -180,6 +181,11 @@ async def retire_vm(
     except VmNotFoundError:
         logger.debug("Retire %s (%s): the supervisor does not know it", vm_hash, reason.value)
     if reason is RetireReason.RECREATE:
+        if registry is not None:
+            item_hash = vm_hash if isinstance(vm_hash, ItemHash) else ItemHash(str(vm_hash))
+            record = registry.get(item_hash)
+            if record is not None and not record.persistent:
+                registry.release_reservation(item_hash)
         return
     if registry is None:
         msg = f"retire_vm({reason.value}) needs the registry to drop the VM's record"

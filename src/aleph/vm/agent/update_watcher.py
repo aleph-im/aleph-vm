@@ -90,7 +90,7 @@ class UpdateWatcher:
             # An update reap is a delete+recreate cycle, not a dealloc: the VM
             # is redeployed with the updated message, so RECREATE keeps the
             # persisted host-port forwards for the recreated VM to reload.
-            await retire_vm(str(vm_id), RetireReason.RECREATE, supervisor=self.supervisor)
+            await retire_vm(str(vm_id), RetireReason.RECREATE, supervisor=self.supervisor, registry=self.registry)
             reaped = True
         except asyncio.CancelledError:
             raise

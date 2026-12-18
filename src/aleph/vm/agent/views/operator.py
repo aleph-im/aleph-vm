@@ -587,7 +587,9 @@ async def operate_stop(request: web.Request, authenticated_sender: str) -> web.R
                     # Ephemeral VMs have no stop state: the stop cycle is a
                     # delete + recreate, so RECREATE keeps its port forwards
                     # and disks for the VM that comes back.
-                    await retire_vm(vm_hash, RetireReason.RECREATE, supervisor=supervisor)
+                    await retire_vm(
+                        vm_hash, RetireReason.RECREATE, supervisor=supervisor, registry=request.app["vm_registry"]
+                    )
                 request.app["expiry"].cancel(vm_id)
                 request.app["update_watcher"].cancel(vm_id)
                 return web.Response(status=200, body=f"Stopped VM with ref {vm_hash}")
@@ -619,7 +621,9 @@ async def operate_reboot(request: web.Request, authenticated_sender: str) -> web
                 else:
                     # Ephemeral reboot is also a delete + recreate cycle:
                     # RECREATE keeps its port forwards and disks.
-                    await retire_vm(vm_hash, RetireReason.RECREATE, supervisor=supervisor)
+                    await retire_vm(
+                        vm_hash, RetireReason.RECREATE, supervisor=supervisor, registry=request.app["vm_registry"]
+                    )
                     request.app["expiry"].cancel(vm_id)
                     request.app["update_watcher"].cancel(vm_id)
                     await create_vm_execution_or_raise_http_error(
@@ -627,9 +631,9 @@ async def operate_reboot(request: web.Request, authenticated_sender: str) -> web
                         supervisor=supervisor,
                         registry=request.app["vm_registry"],
                         capacity=request.app["capacity"],
-                        # A reboot is the same VM again: the record and its
-                        # commitment never went away, so admission judges only
-                        # the disk this rebuild still has to find room for.
+                        # A non-persistent RECREATE released the record's
+                        # reservation; create_vm_execution checks the registry
+                        # and re-admits memory and vCPUs in full.
                         recreate=True,
                     )
                 return web.Response(status=200, body=f"Rebooted VM with ref {vm_hash}")
@@ -878,7 +882,9 @@ async def operate_reinstall(request: web.Request, authenticated_sender: str) -> 
                 # host ports for the recreated VM to reload. The volume and
                 # staging purge below is a deliberate partial purge on top,
                 # with the registry record kept for the rebuild.
-                await retire_vm(vm_hash, RetireReason.RECREATE, supervisor=supervisor)
+                await retire_vm(
+                    vm_hash, RetireReason.RECREATE, supervisor=supervisor, registry=request.app["vm_registry"]
+                )
                 await asyncio.to_thread(purge_vm_volumes, vm_hash, include_data_volumes=include_data_volumes)
                 purge_vm_staging(vm_hash)
                 # The registry record is deliberately left in place: the create
@@ -889,10 +895,10 @@ async def operate_reinstall(request: web.Request, authenticated_sender: str) -> 
                     supervisor=supervisor,
                     registry=request.app["vm_registry"],
                     capacity=request.app["capacity"],
-                    # The record was kept just above for this rebuild, so its
-                    # memory and vCPUs are still committed to this VM. The
-                    # purge did take the volumes, and those the message still
-                    # declares have to fit again, which the disk check asks.
+                    # RECREATE kept a persistent confidential record's
+                    # reservation but released an ephemeral one; the create path
+                    # reads the registry and skips memory admission only when the
+                    # record still holds it. The purged volumes must fit again.
                     recreate=True,
                 )
         except VmNotFoundError:

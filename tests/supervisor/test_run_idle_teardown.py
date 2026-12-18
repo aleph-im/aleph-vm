@@ -250,7 +250,7 @@ async def test_request_teardown_retires_as_recreate_when_reuse_timeout_zero(monk
     response = await run_code_on_request(VM_HASH, "/", FakeRequest(app=app))
 
     assert response.status == 200
-    retire.assert_awaited_once_with(VM_HASH, RetireReason.RECREATE, supervisor=supervisor)
+    retire.assert_awaited_once_with(VM_HASH, RetireReason.RECREATE, supervisor=supervisor, registry=app["vm_registry"])
     supervisor.delete_vm.assert_not_awaited()
     assert program_client.forgotten == [str(VM_HASH)]
 
@@ -267,6 +267,7 @@ async def test_event_teardown_retires_as_recreate_when_reuse_timeout_zero(monkey
     update_watcher = MagicMock()
     retire = AsyncMock()
     monkeypatch.setattr(run_module, "retire_vm", retire)
+    registry = _registry_with(content)
 
     result = await run_code_on_event(
         VM_HASH,
@@ -275,12 +276,12 @@ async def test_event_teardown_retires_as_recreate_when_reuse_timeout_zero(monkey
         supervisor=supervisor,
         expiry=SpyExpiry(),
         update_watcher=update_watcher,
-        registry=_registry_with(content),
+        registry=registry,
         capacity=_fake_capacity(),
         program_client=program_client,
     )
 
     assert result == "ok"
-    retire.assert_awaited_once_with(VM_HASH, RetireReason.RECREATE, supervisor=supervisor)
+    retire.assert_awaited_once_with(VM_HASH, RetireReason.RECREATE, supervisor=supervisor, registry=registry)
     supervisor.delete_vm.assert_not_awaited()
     assert program_client.forgotten == [str(VM_HASH)]

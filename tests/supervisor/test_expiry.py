@@ -1,8 +1,11 @@
 import asyncio
+from unittest.mock import MagicMock
 
 import pytest
+from aleph_message.models import ItemHash
 
 from aleph.vm.agent.expiry import ExpiryManager
+from aleph.vm.agent.vm_registry import AgentVmRegistry
 from aleph.vm.supervisor_interface.errors import VmNotFoundError
 from aleph.vm.supervisor_interface.types import VmId
 
@@ -133,3 +136,20 @@ async def test_expiry_on_reaped_not_called_on_cancel():
         await task
 
     assert reaped == []
+
+
+@pytest.mark.asyncio
+async def test_expiry_releases_the_non_persistent_program_reservation():
+    sup = FakeSupervisor()
+    vm_hash = ItemHash("a" * 64)
+    registry = AgentVmRegistry()
+    message = MagicMock()
+    registry.record(vm_hash, message=message, original=message, persistent=False)
+    expiry = ExpiryManager(sup, registry=registry)
+
+    expiry.schedule(VmId(str(vm_hash)), 0.001)
+    await asyncio.wait_for(expiry._tasks[VmId(str(vm_hash))], timeout=WAIT_TIMEOUT)
+
+    record = registry.get(vm_hash)
+    assert record is not None and record.reserved is False
+    assert sup.deleted == [(str(vm_hash), True)]

@@ -943,19 +943,20 @@ async def test_start_persistent_recreates_after_failed(monkeypatch):
     monkeypatch.setattr(run_module, "_wait_until_running", AsyncMock())
     retire = AsyncMock()
     monkeypatch.setattr(run_module, "retire_vm", retire)
+    registry = AgentVmRegistry()
 
     await run_module.start_persistent_vm(
         ItemHash(_HASH),
         None,
         supervisor=sup,
-        registry=AgentVmRegistry(),
+        registry=registry,
         capacity=_fake_capacity(),
         expiry=MagicMock(),
         update_watcher=MagicMock(),
     )
     # FAILED -> delete then recreate: a recovery cycle, so RECREATE keeps the
     # persisted host-port forwards.
-    retire.assert_awaited_once_with(ItemHash(_HASH), RetireReason.RECREATE, supervisor=sup)
+    retire.assert_awaited_once_with(ItemHash(_HASH), RetireReason.RECREATE, supervisor=sup, registry=registry)
     sup.delete_vm.assert_not_awaited()
     created.assert_awaited_once()
     sup.start_vm.assert_not_awaited()

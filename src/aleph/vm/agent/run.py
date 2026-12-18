@@ -538,8 +538,11 @@ async def create_vm_execution(
     """
     # Read before the branches below record anything. Each of them records the
     # VM before it admits it, so by admission time the registry always holds
-    # the hash and could no longer tell a rebuild from a first create.
-    rebuild = recreate and registry.get(vm_hash) is not None
+    # the hash and could no longer tell a rebuild from a first create. An
+    # on-demand program whose idle retirement released its reservation is not a
+    # rebuild that still holds capacity: it must pass the full admission.
+    existing_record = registry.get(vm_hash)
+    rebuild = recreate and existing_record is not None and existing_record.reserved
     message, original_message = await load_updated_message(vm_hash)
 
     logger.debug(f"Message: {json.dumps(message.model_dump(exclude_none=True), indent=4, sort_keys=True, default=str)}")
@@ -893,7 +896,7 @@ async def _ensure_program_vm(
                 return info
             logger.info("Program VM %s is %s/unconfigured; recreating", vm_hash, info.status.value)
             await program_client.forget(vm_id)
-            await retire_vm(vm_hash, RetireReason.RECREATE, supervisor=supervisor)
+            await retire_vm(vm_hash, RetireReason.RECREATE, supervisor=supervisor, registry=registry)
             await _wait_until_gone(supervisor, vm_id)
 
         try:
@@ -901,16 +904,34 @@ async def _ensure_program_vm(
             # the create guard: it adopts any retained volumes for this hash
             # and keeps the storage reconciler off a VM still being built.
             with creating(str(vm_hash)):
-                capacity.check_message(content, exclude_vm_hash=vm_hash)
                 # Snapshot before any allocation: a persistent program's volumes
                 # may already exist (host persistence, or the recreate just
                 # above), and a failed create must not wipe them.
                 had_volumes = await asyncio.to_thread(vm_has_volumes, vm_hash)
-                spec, resources = await build_program_create_vm_spec(vm_hash, content)
-                await create_vm_with_ipv6(supervisor, spec)
-                record = registry.record(
-                    vm_hash, message=content, original=original, persistent=bool(content.on.persistent)
-                )
+                previous_record = registry.get(vm_hash)
+                # Reserve before admission, with no await between the record and
+                # the check: a concurrent request for another program must see
+                # this pending VM in the committed sums, or both pass against
+                # the same headroom.
+                registry.record(vm_hash, message=content, original=original, persistent=bool(content.on.persistent))
+                try:
+                    capacity.check_message(content, exclude_vm_hash=vm_hash)
+                    spec, resources = await build_program_create_vm_spec(vm_hash, content)
+                    await create_vm_with_ipv6(supervisor, spec)
+                except Exception:
+                    # No VM is running yet: restore the record this attempt
+                    # replaced, or drop the freshly reserved one.
+                    if previous_record is None:
+                        registry.forget(vm_hash)
+                    else:
+                        restored = registry.record(
+                            vm_hash,
+                            message=previous_record.message,
+                            original=previous_record.original,
+                            persistent=previous_record.persistent,
+                        )
+                        restored.reserved = previous_record.reserved
+                    raise
                 try:
                     info = await _wait_until_running(supervisor, vm_id)
                     await program_client.setup_program(info, content, resources)
@@ -920,6 +941,9 @@ async def _ensure_program_vm(
                         vm_hash, supervisor=supervisor, registry=registry, had_volumes=had_volumes, what="program VM"
                     )
                     raise
+                record = registry.record(
+                    vm_hash, message=content, original=original, persistent=bool(content.on.persistent)
+                )
                 await persist_record(vm_hash, record)
             return info
         except web.HTTPException:
@@ -1029,7 +1053,7 @@ async def run_code_on_request(vm_hash: ItemHash, path: str, request: web.Request
             if not persistent:
                 # An on-demand VM comes back on the next request: RECREATE
                 # keeps its host-port forwards and disks.
-                await retire_vm(vm_hash, RetireReason.RECREATE, supervisor=supervisor)
+                await retire_vm(vm_hash, RetireReason.RECREATE, supervisor=supervisor, registry=registry)
                 await program_client.forget(vm_id)
 
             return web.Response(
@@ -1057,7 +1081,7 @@ async def run_code_on_request(vm_hash: ItemHash, path: str, request: web.Request
             # REUSE_TIMEOUT == 0: tear down after every request, but the same
             # VM comes back on the next one, so RECREATE keeps its forwards
             # and disks.
-            await retire_vm(vm_hash, RetireReason.RECREATE, supervisor=supervisor)
+            await retire_vm(vm_hash, RetireReason.RECREATE, supervisor=supervisor, registry=registry)
             await program_client.forget(vm_id)
 
 
@@ -1139,7 +1163,7 @@ async def run_code_on_event(
             # REUSE_TIMEOUT == 0: tear down after every event, but the same
             # VM comes back on the next one, so RECREATE keeps its forwards
             # and disks.
-            await retire_vm(vm_hash, RetireReason.RECREATE, supervisor=supervisor)
+            await retire_vm(vm_hash, RetireReason.RECREATE, supervisor=supervisor, registry=registry)
             await program_client.forget(vm_id)
 
 
@@ -1224,7 +1248,7 @@ async def start_persistent_vm(
                     f"{vm_hash} runs on IPv6 network {info.ipv6.network_cidr}, "
                     f"outside the pool {settings.IPV6_ADDRESS_POOL}: recreating"
                 )
-                await retire_vm(vm_hash, RetireReason.RECREATE, supervisor=supervisor)
+                await retire_vm(vm_hash, RetireReason.RECREATE, supervisor=supervisor, registry=registry)
                 info = None
             elif info.status == VmStatus.RUNNING:
                 logger.info(f"{vm_hash} is already running")
@@ -1240,7 +1264,7 @@ async def start_persistent_vm(
                 # the persisted address, or the pool changed since. Rebuild it
                 # through a fresh create that carries an in-pool address.
                 logger.info(f"{vm_hash} is stopped with no usable guest IPv6, recreating")
-                await retire_vm(vm_hash, RetireReason.RECREATE, supervisor=supervisor)
+                await retire_vm(vm_hash, RetireReason.RECREATE, supervisor=supervisor, registry=registry)
                 info = None
             elif info.status == VmStatus.STOPPED:
                 # A cleanly stopped VM is resumed in place: stop/start is a
@@ -1254,7 +1278,7 @@ async def start_persistent_vm(
                 # Crash recovery is a delete+recreate cycle, not a dealloc:
                 # RECREATE keeps the persisted host-port forwards (the owner's
                 # SSH forward among them) and the disks.
-                await retire_vm(vm_hash, RetireReason.RECREATE, supervisor=supervisor)
+                await retire_vm(vm_hash, RetireReason.RECREATE, supervisor=supervisor, registry=registry)
                 info = None
             if info is not None and not info.awaiting_confidential_init:
                 # Every branch that kept `info` ends with a RUNNING VM this agent
@@ -1308,7 +1332,7 @@ async def rebuild_if_stale(
         if info.status != VmStatus.RUNNING or info.awaiting_confidential_init or not stale_ipv6(info.ipv6.network_cidr):
             logger.debug(f"{vm_hash} is {info.status.name} on IPv6 network {info.ipv6.network_cidr!r}, not moving it")
             return StaleRebuild.SKIPPED
-        await retire_vm(vm_hash, RetireReason.RECREATE, supervisor=supervisor)
+        await retire_vm(vm_hash, RetireReason.RECREATE, supervisor=supervisor, registry=registry)
         awaiting_init = await _create_persistent(
             vm_hash, supervisor=supervisor, registry=registry, capacity=capacity, recreate=True
         )

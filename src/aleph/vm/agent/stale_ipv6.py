@@ -236,6 +236,7 @@ async def rebuild_stale_vms_once(
                 if not retired:
                     report.skipped.append(vm_id)
                     continue
+                registry.release_reservation(vm_hash)
                 logger.info(
                     "Retired on-demand %s off stale IPv6 network %s; its next request recreates it", vm_id, old_network
                 )

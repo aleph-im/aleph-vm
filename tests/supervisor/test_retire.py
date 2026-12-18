@@ -109,13 +109,31 @@ async def test_retire_ends_the_vm_export_first(env, monkeypatch, reason):
 
 @pytest.mark.asyncio
 async def test_recreate_only_quiesces(env):
-    await retire_vm(VM_HASH, RetireReason.RECREATE, supervisor=env["supervisor"])
+    await retire_vm(VM_HASH, RetireReason.RECREATE, supervisor=env["supervisor"], registry=env["registry"])
 
     env["supervisor"].delete_vm.assert_awaited_once_with(VmId(VM_HASH), keep_port_mappings=True)
     assert _all_present(env)
-    assert ItemHash(VM_HASH) in env["registry"]
+    record = env["registry"].get(ItemHash(VM_HASH))
+    assert record is not None and record.reserved is True  # persistent reservation kept
     env["delete_records"].assert_not_awaited()
     env["purge_backups"].assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_recreate_releases_a_non_persistent_reservation(env):
+    """An on-demand program retired as RECREATE keeps its record, disks and
+    ports, but its stopped VM no longer occupies the program bucket."""
+    vm_hash = ItemHash("cd" * 32)
+    message = MagicMock(spec=InstanceContent)
+    env["registry"].record(vm_hash, message=message, original=message, persistent=False)
+    record = env["registry"].get(vm_hash)
+    assert record is not None and record.reserved is True
+
+    await retire_vm(vm_hash, RetireReason.RECREATE, supervisor=env["supervisor"], registry=env["registry"])
+
+    assert env["registry"].get(vm_hash) is record
+    assert record.reserved is False
+    env["delete_records"].assert_not_awaited()
 
 
 @pytest.mark.asyncio
