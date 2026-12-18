@@ -430,6 +430,24 @@ class TestRebuildAdmission:
         capacity.check_message.assert_called_once()
 
     @pytest.mark.asyncio
+    async def test_a_released_record_is_admitted_in_full_even_from_a_rebuild_caller(self, monkeypatch):
+        """A non-persistent record retired as RECREATE keeps its hash but gave
+        its memory back; starting it again must pass the full admission."""
+        content = _make_qemu_instance_message(hypervisor=HypervisorType.qemu)
+        _patch_message(monkeypatch, content)
+        monkeypatch.setattr(run_module, "build_create_vm_spec", AsyncMock(side_effect=_PastAdmission))
+        registry = AgentVmRegistry()
+        registry.record(_HASH, message=content, original=content, persistent=False)
+        registry.release_reservation(_HASH)
+        capacity = _capacity()
+
+        with pytest.raises(_PastAdmission):
+            await _create(capacity, registry=registry, recreate=True)
+
+        capacity.check_recreate.assert_not_called()
+        capacity.check_message.assert_called_once()
+
+    @pytest.mark.asyncio
     async def test_a_caller_that_does_not_claim_a_rebuild_is_admitted_in_full(self, monkeypatch):
         """The legacy allocation route and the on-demand paths keep the full
         check whatever the registry holds."""

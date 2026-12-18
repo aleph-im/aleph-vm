@@ -81,6 +81,7 @@ async def test_watch_reaps_on_update():
     await asyncio.sleep(0.02)
 
     assert sup.deleted == [(_HASH, True)]  # reap keeps the host-port forwards
+    assert registry.get(_HASH).reserved is False
     assert watcher.cancel(vm_id) is False  # task removed itself after firing
 
 

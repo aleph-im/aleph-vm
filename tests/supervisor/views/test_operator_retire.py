@@ -359,7 +359,7 @@ async def test_operator_stop_non_persistent_retires_as_recreate(aiohttp_client, 
 
     assert response.status == 200
     assert await response.text() == f"Stopped VM with ref {vm_hash}"
-    retire.assert_awaited_once_with(vm_hash, RetireReason.RECREATE, supervisor=fake_sup)
+    retire.assert_awaited_once_with(vm_hash, RetireReason.RECREATE, supervisor=fake_sup, registry=app["vm_registry"])
     fake_sup.stop_vm.assert_not_awaited()
     fake_sup.delete_vm.assert_not_awaited()
 
@@ -397,7 +397,7 @@ async def test_operator_reboot_non_persistent(aiohttp_client, mocker):
 
     assert response.status == 200
     assert await response.text() == f"Rebooted VM with ref {vm_hash}"
-    retire.assert_awaited_once_with(vm_hash, RetireReason.RECREATE, supervisor=fake_sup)
+    retire.assert_awaited_once_with(vm_hash, RetireReason.RECREATE, supervisor=fake_sup, registry=app["vm_registry"])
     fake_sup.delete_vm.assert_not_awaited()
     fake_sup.reboot_vm.assert_not_awaited()
     mock_create_vm.assert_awaited_once_with(
@@ -405,8 +405,8 @@ async def test_operator_reboot_non_persistent(aiohttp_client, mocker):
         supervisor=fake_sup,
         registry=app["vm_registry"],
         capacity=app["capacity"],
-        # RECREATE kept the record, so the rebuild is charged only the disk
-        # it does not already hold.
+        # The caller flags a rebuild; create_vm_execution checks whether the
+        # registry record still holds a reservation.
         recreate=True,
     )
 
@@ -488,7 +488,7 @@ async def test_operator_reinstall_persistent_confidential_rebuilds_from_scratch(
     assert response.status == 200
     fake_sup.stop_vm.assert_not_awaited()
     mock_recreate.assert_not_awaited()
-    retire.assert_awaited_once_with(vm_hash, RetireReason.RECREATE, supervisor=fake_sup)
+    retire.assert_awaited_once_with(vm_hash, RetireReason.RECREATE, supervisor=fake_sup, registry=app["vm_registry"])
     fake_sup.delete_vm.assert_not_awaited()
     mock_purge.assert_called_once_with(vm_hash, include_data_volumes=True)
     mock_staging.assert_called_once_with(vm_hash)
@@ -497,8 +497,8 @@ async def test_operator_reinstall_persistent_confidential_rebuilds_from_scratch(
         supervisor=fake_sup,
         registry=app["vm_registry"],
         capacity=app["capacity"],
-        # RECREATE kept the record, so the rebuild is charged only the disk
-        # it does not already hold.
+        # The caller flags a rebuild; create_vm_execution checks whether the
+        # registry record still holds a reservation.
         recreate=True,
     )
 
@@ -539,7 +539,7 @@ async def test_operator_reinstall_non_persistent_recreates(aiohttp_client, mocke
     assert response.status == 200
     # A delete+recreate cycle: RECREATE keeps the host ports for the
     # recreated VM to reload.
-    retire.assert_awaited_once_with(vm_hash, RetireReason.RECREATE, supervisor=fake_sup)
+    retire.assert_awaited_once_with(vm_hash, RetireReason.RECREATE, supervisor=fake_sup, registry=app["vm_registry"])
     fake_sup.delete_vm.assert_not_awaited()
     mock_purge.assert_called_once_with(vm_hash, include_data_volumes=True)
     mock_staging.assert_called_once_with(vm_hash)
@@ -548,8 +548,8 @@ async def test_operator_reinstall_non_persistent_recreates(aiohttp_client, mocke
         supervisor=fake_sup,
         registry=app["vm_registry"],
         capacity=app["capacity"],
-        # RECREATE kept the record, so the rebuild is charged only the disk
-        # it does not already hold.
+        # The caller flags a rebuild; create_vm_execution checks whether the
+        # registry record still holds a reservation.
         recreate=True,
     )
 

@@ -47,6 +47,18 @@ def test_forget_is_idempotent():
     registry.forget(_HASH)  # forgetting an unknown hash must not raise
 
 
+def test_release_reservation_keeps_the_record():
+    registry = AgentVmRegistry()
+    record = registry.record(_HASH, message=MagicMock(), original=MagicMock(), persistent=False)
+    assert record.reserved is True
+
+    registry.release_reservation(_HASH)
+
+    assert registry.get(_HASH) is record
+    assert record.reserved is False
+    registry.release_reservation("ee" * 32)  # unknown hash is a no-op
+
+
 def test_record_carries_persistent_flag():
     registry = AgentVmRegistry()
     record = registry.record(_HASH, message=MagicMock(), original=MagicMock(), persistent=True)
@@ -84,6 +96,34 @@ async def test_rehydrate_registry_from_db(monkeypatch):
     assert count == 1
     record = registry.get(_HASH)
     assert record.message is parsed and record.persistent is True
+    assert record.reserved is True
+
+
+@pytest.mark.asyncio
+async def test_rehydrate_releases_non_persistent_reservations(monkeypatch):
+    """On-demand program records survive a restart for owner/storage/port
+    retention, but a fresh agent must re-admit the VM on its next request."""
+    db_record = SimpleNamespace(
+        vm_hash=str(_HASH),
+        message='{"address": "0xabc"}',
+        original_message=None,
+        persistent=False,
+    )
+    monkeypatch.setattr(
+        "aleph.vm.agent.vm_registry.get_execution_records",
+        AsyncMock(return_value=[db_record]),
+    )
+    parsed = MagicMock()
+    monkeypatch.setattr(
+        "aleph.vm.agent.vm_registry.get_message_executable_content",
+        MagicMock(return_value=parsed),
+    )
+    registry = AgentVmRegistry()
+
+    await rehydrate_registry(registry)
+
+    record = registry.get(_HASH)
+    assert record is not None and record.persistent is False and record.reserved is False
 
 
 @pytest.mark.asyncio

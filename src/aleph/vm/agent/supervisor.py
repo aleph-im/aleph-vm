@@ -283,8 +283,8 @@ def setup_webapp(supervisor: Supervisor):
     # flipped by drain_in_flight_requests.
     app["draining"] = False
     app["supervisor"] = supervisor
-    app["expiry"] = ExpiryManager(app["supervisor"])
     app["vm_registry"] = AgentVmRegistry()
+    app["expiry"] = ExpiryManager(app["supervisor"], registry=app["vm_registry"])
     # Admission policy and the GPU reservation ledger are agent-side, owned
     # alongside the registry: the reserve endpoint and the create paths share
     # this instance.
