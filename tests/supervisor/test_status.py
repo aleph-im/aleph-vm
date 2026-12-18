@@ -8,6 +8,8 @@ from aleph.vm.agent.status import check_internet
 from aleph.vm.agent.views.host_status import (
     check_dns_ipv4,
     check_dns_ipv6,
+    check_host_egress_ipv4,
+    check_host_egress_ipv6,
     check_host_http_ipv4,
     check_host_http_ipv6,
     check_http_connectivity_with_fallback,
@@ -102,6 +104,38 @@ async def test_fallback_stops_at_second_url():
 
     assert result is True
     assert calls == ["http://first.example/", "http://second.example/"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("check", "setting"),
+    [
+        (check_host_egress_ipv4, "CONNECTIVITY_IPV4_URLS"),
+        (check_host_egress_ipv6, "CONNECTIVITY_IPV6_URLS"),
+    ],
+)
+async def test_host_egress_tries_urls_until_one_responds(check, setting):
+    """Raw-IP probes fall back to the next provider when one fails."""
+    calls = []
+    urls = ["https://first.example/", "https://second.example/", "https://third.example/"]
+
+    async def mock_endpoint(url, socket_family=None, session=None):
+        calls.append(url)
+        return url == "https://second.example/"
+
+    with (
+        patch("aleph.vm.agent.views.host_status.check_http_endpoint", side_effect=mock_endpoint),
+        patch("aleph.vm.agent.views.host_status.aiohttp.ClientSession") as mock_session_cls,
+        patch("aleph.vm.agent.views.host_status.aiohttp.TCPConnector"),
+        patch(f"aleph.vm.agent.views.host_status.settings.{setting}", urls),
+    ):
+        mock_session_cls.return_value.__aenter__ = AsyncMock(return_value=MagicMock())
+        mock_session_cls.return_value.__aexit__ = AsyncMock(return_value=False)
+
+        result = await check()
+
+    assert result is True
+    assert calls == ["https://first.example/", "https://second.example/"]
 
 
 @pytest.mark.asyncio

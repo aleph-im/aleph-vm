@@ -49,13 +49,13 @@ async def check_http_endpoint(
 @return_false_on_timeout
 async def check_host_egress_ipv4() -> bool:
     """Check if the host has IPv4 connectivity (raw IP, no DNS required)."""
-    return await check_http_endpoint(settings.CONNECTIVITY_IPV4_URL, socket.AF_INET)
+    return await check_http_connectivity_with_fallback(settings.CONNECTIVITY_IPV4_URLS, socket.AF_INET)
 
 
 @return_false_on_timeout
 async def check_host_egress_ipv6() -> bool:
     """Check if the host has IPv6 connectivity (raw IP, no DNS required)."""
-    return await check_http_endpoint(settings.CONNECTIVITY_IPV6_URL, socket.AF_INET6)
+    return await check_http_connectivity_with_fallback(settings.CONNECTIVITY_IPV6_URLS, socket.AF_INET6)
 
 
 async def check_http_connectivity_with_fallback(
