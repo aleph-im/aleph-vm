@@ -1,3 +1,4 @@
+import asyncio
 import logging
 import socket
 from collections.abc import Awaitable, Callable
@@ -8,6 +9,8 @@ import aiohttp
 from aleph.vm.conf import settings
 
 logger = logging.getLogger(__name__)
+CONNECTIVITY_PROBE_TIMEOUT_SECONDS = 5.0
+CONNECTIVITY_FALLBACK_TIMEOUT_SECONDS = 10.0
 
 
 def return_false_on_timeout(func: Callable[..., Awaitable[Any]]) -> Callable[..., Awaitable[bool]]:
@@ -25,17 +28,18 @@ async def check_http_endpoint(
     url: str,
     socket_family: socket.AddressFamily = socket.AF_UNSPEC,
     session: aiohttp.ClientSession | None = None,
+    timeout_seconds: float = CONNECTIVITY_PROBE_TIMEOUT_SECONDS,
 ) -> bool:
     """Return True if url responds with any valid HTTP status code."""
-    timeout = aiohttp.ClientTimeout(total=5)
+    timeout = aiohttp.ClientTimeout(total=timeout_seconds)
 
     async def _do_get(s: aiohttp.ClientSession) -> bool:
         try:
-            async with s.get(url):
+            async with s.get(url, timeout=timeout):
                 # Any HTTP response confirms connectivity — the status code is
                 # irrelevant since probe endpoints may return 200, 204, 400, or 404.
                 return True
-        except aiohttp.ClientError:
+        except (aiohttp.ClientError, asyncio.TimeoutError):
             return False
 
     if session is not None:
@@ -62,12 +66,23 @@ async def check_http_connectivity_with_fallback(
     urls: list[str],
     socket_family: socket.AddressFamily,
 ) -> bool:
-    """Try each URL in order using a single session, returning True on first success."""
-    timeout = aiohttp.ClientTimeout(total=5)
+    """Try each URL in order using a single session, returning True on first success.
+
+    The whole list shares one timeout budget, split evenly across the URLs
+    still to try, so a silently dropped probe cannot consume the budget and
+    skip the fallbacks.
+    """
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + CONNECTIVITY_FALLBACK_TIMEOUT_SECONDS
+    timeout = aiohttp.ClientTimeout(total=CONNECTIVITY_FALLBACK_TIMEOUT_SECONDS)
     connector = aiohttp.TCPConnector(family=socket_family)
     async with aiohttp.ClientSession(connector=connector, timeout=timeout) as session:
-        for url in urls:
-            if await check_http_endpoint(url, session=session):
+        for index, url in enumerate(urls):
+            remaining = deadline - loop.time()
+            if remaining <= 0:
+                break
+            attempt_timeout = min(CONNECTIVITY_PROBE_TIMEOUT_SECONDS, remaining / (len(urls) - index))
+            if await check_http_endpoint(url, session=session, timeout_seconds=attempt_timeout):
                 return True
             logger.debug("HTTP connectivity check failed for %s, trying next", url)
     return False

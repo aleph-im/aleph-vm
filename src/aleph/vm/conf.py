@@ -176,7 +176,7 @@ class Settings(BaseSettings):
     CONNECTIVITY_IPV6_URLS: list[str] = [
         "https://[2001:4860:4860::8888]/",  # Google Public DNS
         "https://[2620:0:ccc::2]/",  # OpenDNS
-        "https://[2620:0:ccd::2]/",  # OpenDNS
+        "https://[2a10:50c0::ad1:ff]/",  # AdGuard DNS
     ]
     # Hostnames resolved to verify DNS egress. example.org (an RFC 2606
     # documentation domain) is not meant as a live resolution target and proved

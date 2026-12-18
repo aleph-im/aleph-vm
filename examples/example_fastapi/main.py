@@ -309,7 +309,7 @@ async def connect_ipv6():
     ipv6_hosts: list[str] = [
         "https://[2001:4860:4860::8888]/",  # Google Public DNS
         "https://[2620:0:ccc::2]/",  # OpenDNS
-        "https://[2620:0:ccd::2]/",  # OpenDNS
+        "https://[2a10:50c0::ad1:ff]/",  # AdGuard DNS
     ]
     timeout_seconds = 5
 
