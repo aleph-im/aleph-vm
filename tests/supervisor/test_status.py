@@ -1,4 +1,5 @@
 import asyncio
+import json
 import socket
 from unittest.mock import AsyncMock, MagicMock, Mock, patch
 
@@ -6,6 +7,7 @@ import pytest
 from aleph_message.models import ItemHash
 
 from aleph.vm.agent.status import check_internet
+from aleph.vm.agent.views import status_check_host
 from aleph.vm.agent.views.host_status import (
     check_dns_ipv4,
     check_dns_ipv6,
@@ -144,6 +146,40 @@ async def test_fallback_shares_deadline_across_urls(monkeypatch):
     assert result is False
     assert calls == urls
     assert all(timeout is not None and timeout <= 0.2 for timeout in timeouts)
+
+
+@pytest.mark.asyncio
+async def test_fallback_empty_urls_returns_false():
+    with (
+        patch("aleph.vm.agent.views.host_status.aiohttp.ClientSession") as mock_session_cls,
+        patch("aleph.vm.agent.views.host_status.aiohttp.TCPConnector"),
+    ):
+        mock_session_cls.return_value.__aenter__ = AsyncMock(return_value=MagicMock())
+        mock_session_cls.return_value.__aexit__ = AsyncMock(return_value=False)
+
+        assert await check_http_connectivity_with_fallback([], socket.AF_INET) is False
+
+
+@pytest.mark.asyncio
+async def test_status_check_host_maps_subcheck_exception_to_false():
+    checks = {
+        "check_host_egress_ipv4": AsyncMock(side_effect=RuntimeError("boom")),
+        "check_dns_ipv4": AsyncMock(return_value=True),
+        "check_domain_resolution_ipv4": AsyncMock(return_value=True),
+        "check_host_http_ipv4": AsyncMock(return_value=True),
+        "check_host_egress_ipv6": AsyncMock(return_value=True),
+        "check_dns_ipv6": AsyncMock(return_value=True),
+        "check_domain_resolution_ipv6": AsyncMock(return_value=True),
+        "check_host_http_ipv6": AsyncMock(return_value=True),
+    }
+    with patch.multiple("aleph.vm.agent.views", **checks):
+        response = await status_check_host(MagicMock())
+
+    result = json.loads(response.body)
+    assert response.status == 503
+    assert result["ipv4"]["egress"] is False
+    assert result["ipv4"]["dns"] is True
+    assert result["ipv6"]["egress"] is True
 
 
 @pytest.mark.asyncio

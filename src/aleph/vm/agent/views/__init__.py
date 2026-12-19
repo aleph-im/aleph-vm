@@ -2,6 +2,7 @@ import asyncio
 import binascii
 import http
 import logging
+from collections.abc import Awaitable
 from datetime import datetime, timezone
 from decimal import Decimal
 from json import JSONDecodeError
@@ -479,19 +480,27 @@ async def status_check_fastapi_legacy(request: web.Request):
     return await status_check_fastapi(request, vm_id=ItemHash(settings.LEGACY_CHECK_FASTAPI_VM_ID))
 
 
+async def _safe_host_check(name: str, check: Awaitable[bool]) -> bool:
+    try:
+        return await check
+    except Exception:
+        logger.warning("Host status check %s failed", name, exc_info=True)
+        return False
+
+
 @cors_allow_all
 async def status_check_host(request: web.Request):
     """Check that the platform is supported and configured correctly"""
 
     ipv4_egress, ipv4_dns, ipv4_domain, ipv4_http, ipv6_egress, ipv6_dns, ipv6_domain, ipv6_http = await asyncio.gather(
-        check_host_egress_ipv4(),
-        check_dns_ipv4(),
-        check_domain_resolution_ipv4(),
-        check_host_http_ipv4(),
-        check_host_egress_ipv6(),
-        check_dns_ipv6(),
-        check_domain_resolution_ipv6(),
-        check_host_http_ipv6(),
+        _safe_host_check("ipv4_egress", check_host_egress_ipv4()),
+        _safe_host_check("ipv4_dns", check_dns_ipv4()),
+        _safe_host_check("ipv4_domain", check_domain_resolution_ipv4()),
+        _safe_host_check("ipv4_http", check_host_http_ipv4()),
+        _safe_host_check("ipv6_egress", check_host_egress_ipv6()),
+        _safe_host_check("ipv6_dns", check_dns_ipv6()),
+        _safe_host_check("ipv6_domain", check_domain_resolution_ipv6()),
+        _safe_host_check("ipv6_http", check_host_http_ipv6()),
     )
     result = {
         "ipv4": {

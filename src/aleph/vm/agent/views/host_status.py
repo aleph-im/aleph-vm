@@ -74,9 +74,8 @@ async def check_http_connectivity_with_fallback(
     """
     loop = asyncio.get_running_loop()
     deadline = loop.time() + CONNECTIVITY_FALLBACK_TIMEOUT_SECONDS
-    timeout = aiohttp.ClientTimeout(total=CONNECTIVITY_FALLBACK_TIMEOUT_SECONDS)
     connector = aiohttp.TCPConnector(family=socket_family)
-    async with aiohttp.ClientSession(connector=connector, timeout=timeout) as session:
+    async with aiohttp.ClientSession(connector=connector) as session:
         for index, url in enumerate(urls):
             remaining = deadline - loop.time()
             if remaining <= 0:
@@ -111,7 +110,7 @@ async def resolve_dns(hostname: str) -> tuple[str | None, str | None]:
     ipv4: str | None = None
     ipv6: str | None = None
 
-    info = socket.getaddrinfo(hostname, 80, proto=socket.IPPROTO_TCP)
+    info = await asyncio.get_running_loop().getaddrinfo(hostname, 80, proto=socket.IPPROTO_TCP)
     if not info:
         logger.error("DNS resolution failed")
 
@@ -166,13 +165,19 @@ async def check_dns_ipv6() -> bool:
 
 async def check_domain_resolution_ipv4() -> bool:
     """Check if the host's hostname resolves to an IPv4 address."""
-    ipv4, _ = await resolve_dns(settings.DOMAIN_NAME)
+    try:
+        ipv4, _ = await resolve_dns(settings.DOMAIN_NAME)
+    except OSError:
+        return False
     return bool(ipv4)
 
 
 async def check_domain_resolution_ipv6() -> bool:
     """Check if the host's hostname resolves to an IPv6 address."""
-    _, ipv6 = await resolve_dns(settings.DOMAIN_NAME)
+    try:
+        _, ipv6 = await resolve_dns(settings.DOMAIN_NAME)
+    except OSError:
+        return False
     return bool(ipv6)
 
 
