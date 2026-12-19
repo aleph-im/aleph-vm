@@ -2,6 +2,7 @@ import asyncio
 import binascii
 import http
 import logging
+from collections.abc import Awaitable
 from datetime import datetime, timezone
 from decimal import Decimal
 from json import JSONDecodeError
@@ -479,22 +480,40 @@ async def status_check_fastapi_legacy(request: web.Request):
     return await status_check_fastapi(request, vm_id=ItemHash(settings.LEGACY_CHECK_FASTAPI_VM_ID))
 
 
+async def _safe_host_check(name: str, check: Awaitable[bool]) -> bool:
+    try:
+        return await check
+    except Exception:
+        logger.warning("Host status check %s failed", name, exc_info=True)
+        return False
+
+
 @cors_allow_all
 async def status_check_host(request: web.Request):
     """Check that the platform is supported and configured correctly"""
 
+    ipv4_egress, ipv4_dns, ipv4_domain, ipv4_http, ipv6_egress, ipv6_dns, ipv6_domain, ipv6_http = await asyncio.gather(
+        _safe_host_check("ipv4_egress", check_host_egress_ipv4()),
+        _safe_host_check("ipv4_dns", check_dns_ipv4()),
+        _safe_host_check("ipv4_domain", check_domain_resolution_ipv4()),
+        _safe_host_check("ipv4_http", check_host_http_ipv4()),
+        _safe_host_check("ipv6_egress", check_host_egress_ipv6()),
+        _safe_host_check("ipv6_dns", check_dns_ipv6()),
+        _safe_host_check("ipv6_domain", check_domain_resolution_ipv6()),
+        _safe_host_check("ipv6_http", check_host_http_ipv6()),
+    )
     result = {
         "ipv4": {
-            "egress": await check_host_egress_ipv4(),
-            "dns": await check_dns_ipv4(),
-            "domain": await check_domain_resolution_ipv4(),
-            "http": await check_host_http_ipv4(),
+            "egress": ipv4_egress,
+            "dns": ipv4_dns,
+            "domain": ipv4_domain,
+            "http": ipv4_http,
         },
         "ipv6": {
-            "egress": await check_host_egress_ipv6(),
-            "dns": await check_dns_ipv6(),
-            "domain": await check_domain_resolution_ipv6(),
-            "http": await check_host_http_ipv6(),
+            "egress": ipv6_egress,
+            "dns": ipv6_dns,
+            "domain": ipv6_domain,
+            "http": ipv6_http,
         },
     }
     # "http" is advisory — transient failures in third-party probe endpoints

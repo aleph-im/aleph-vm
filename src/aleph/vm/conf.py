@@ -165,16 +165,25 @@ class Settings(BaseSettings):
 
     API_SERVER: str = "https://official.aleph.cloud"
     IPFS_GATEWAY: str = "https://ipfs.aleph.im/ipfs"
-    # Cloudflare DNS resolvers — have valid TLS certs for the raw IP and a
-    # real HTTP/1.1 web server, making them reliable egress connectivity probes.
-    CONNECTIVITY_IPV4_URL: str = "https://1.1.1.1/"
-    CONNECTIVITY_IPV6_URL: str = "https://[2606:4700:4700::1111]/"
+    # Raw-IP HTTPS connectivity probes, tried in order across independent
+    # providers. Each serves a valid certificate for its IP; several providers
+    # avoid relying on one that may be regionally blocked.
+    CONNECTIVITY_IPV4_URLS: list[str] = [
+        "https://8.8.8.8/",  # Google Public DNS
+        "https://94.140.14.14/",  # AdGuard DNS
+        "https://208.67.222.222/",  # OpenDNS
+    ]
+    CONNECTIVITY_IPV6_URLS: list[str] = [
+        "https://[2001:4860:4860::8888]/",  # Google Public DNS
+        "https://[2620:0:ccc::2]/",  # OpenDNS
+        "https://[2a10:50c0::ad1:ff]/",  # AdGuard DNS
+    ]
     # Hostnames resolved to verify DNS egress. example.org (an RFC 2606
     # documentation domain) is not meant as a live resolution target and proved
     # DNS-flaky; these are reliable dual-stack (A + AAAA) names from two
     # independent providers, tried in order so one provider's hiccup can't break
-    # the check. Cloudflare first, to match CONNECTIVITY_IPV4_URL above.
-    CONNECTIVITY_DNS_HOSTNAMES: list[str] = ["one.one.one.one", "dns.google"]
+    # the check. Google first, matching the first raw-IP probe above.
+    CONNECTIVITY_DNS_HOSTNAMES: list[str] = ["dns.google", "one.one.one.one"]
     # Hostname-based HTTP checks — verify that DNS + egress work end-to-end.
     # Tried in order for both IPv4 and IPv6; the check passes on first success.
     CONNECTIVITY_HTTP_URLS: list[str] = [
