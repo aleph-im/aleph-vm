@@ -33,6 +33,26 @@ fn check_vmpl(vmpl: u32) -> Result<()> {
     Ok(())
 }
 
+/// Guest policy MIGRATE_MA (bit 18): the host may associate a migration agent
+/// with the guest, which can then export it.
+const POLICY_MIGRATE_MA: u64 = 1 << 18;
+
+/// Guest policy DEBUG (bit 19): the host may decrypt guest memory.
+const POLICY_DEBUG: u64 = 1 << 19;
+
+/// Enforce the guest-policy gate. The policy is set by the host at launch and
+/// is not part of the launch measurement, so a pinned measurement alone does
+/// not rule these bits out.
+fn check_guest_policy(policy: u64) -> Result<()> {
+    if policy & POLICY_DEBUG != 0 {
+        bail!("guest policy {policy:#x} allows debugging: the host can decrypt guest memory");
+    }
+    if policy & POLICY_MIGRATE_MA != 0 {
+        bail!("guest policy {policy:#x} allows a migration agent");
+    }
+    Ok(())
+}
+
 /// Return AMD's genuine, pinned ARK certificate (DER-encoded) for the given
 /// product.
 ///
@@ -87,7 +107,7 @@ fn pinned_amd_ark_der(product: &str) -> Result<Vec<u8>> {
 ///
 /// # Steps
 /// 1. Parse the raw report to extract chip_id and TCB version
-/// 2. Enforce the privileged-VMPL gate
+/// 2. Enforce the privileged-VMPL gate and the guest-policy gate
 /// 3. Fetch the VCEK certificate from AMD KDS
 /// 4. Fetch the ASK/ARK CA chain from AMD KDS
 /// 5. Verify the certificate chain against AMD's pinned root
@@ -101,8 +121,10 @@ pub async fn verify_sev_snp_report(
     // 1. Parse the report
     let parsed = parse_sev_snp_report(raw).context("failed to parse SEV-SNP attestation report")?;
 
-    // 2. Enforce the privileged-VMPL gate before doing any network work.
+    // 2. Enforce the VMPL and guest-policy gates before doing any network work.
     check_vmpl(parsed.inner.vmpl)?;
+    let policy = u64::from(parsed.inner.policy);
+    check_guest_policy(policy)?;
 
     // Derive report_data AND measurement from the parsed, about-to-be-AMD-verified
     // blob. These are the ONLY trustworthy values (once the chain below passes):
@@ -160,6 +182,7 @@ pub async fn verify_sev_snp_report(
             "product": product,
             "guest_svn": parsed.inner.guest_svn,
             "vmpl": parsed.inner.vmpl,
+            "policy": policy,
             "verified": true,
             "tcb": {
                 "bootloader": tcb.bl_spl,
@@ -442,6 +465,43 @@ mod tests {
         assert!(check_vmpl(1).is_ok());
         // Higher unprivileged levels are rejected.
         assert!(check_vmpl(3).is_err());
+    }
+
+    #[test]
+    fn guest_policy_gate_rejects_debug_and_migration_agent() {
+        // 0x30000: the default launch policy (reserved bit 17 + SMT).
+        assert!(check_guest_policy(0x30000).is_ok());
+
+        let err = check_guest_policy(0x30000 | (1 << 19))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("debugging"), "got: {err}");
+
+        let err = check_guest_policy(0x30000 | (1 << 18))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("migration agent"), "got: {err}");
+    }
+
+    #[test]
+    fn guest_policy_gate_reads_the_parsed_report() {
+        use sev::firmware::guest::{AttestationReport as SevAR, GuestPolicy};
+        use sev::parser::Encoder;
+
+        let mut rep = SevAR {
+            version: 3,
+            policy: GuestPolicy::from(0x30000 | (1 << 19)),
+            cpuid_fam_id: Some(0x19),
+            cpuid_mod_id: Some(0x01),
+            cpuid_step: Some(0x00),
+            ..Default::default()
+        };
+        rep.chip_id[0] = 1;
+        let mut buf = Vec::new();
+        rep.encode(&mut buf, ()).unwrap();
+
+        let parsed = parse_sev_snp_report(&buf).expect("parse should succeed");
+        assert!(check_guest_policy(u64::from(parsed.inner.policy)).is_err());
     }
 
     // ---- report signature: genuine Milan fixtures ----
