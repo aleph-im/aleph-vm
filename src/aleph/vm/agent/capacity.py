@@ -129,7 +129,7 @@ class DeclaredVolume:
     directory and belong to different volumes.
 
     Both spellings of a name are listed because ``storage.get_volume_path``
-    sanitizes a name that is not already ``[\\w\\-_/]+`` while
+    sanitizes a name that is not already ``[\\w\\-]+`` while
     ``downloader._make_writable_volume`` does not.
     """
 
@@ -163,7 +163,7 @@ class HeldVolume:
 
 def _volume_stems(name: str) -> tuple[str, ...]:
     """The filename stems a declared volume's file can carry on disk."""
-    sanitized = name if re.match(r"^[\w\-_/]+$", name) else re.sub(r"[^\w\-_]", "_", name)
+    sanitized = name if re.match(r"^[\w\-]+$", name) else re.sub(r"[^\w\-]", "_", name)
     return (name,) if sanitized == name else (name, sanitized)
 
 

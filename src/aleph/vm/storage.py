@@ -446,6 +446,21 @@ async def get_rootfs_base_path(ref: ItemHash) -> Path:
     return cache_path
 
 
+def checked_volume_name(volume: PersistentVolume | RootfsVolume) -> str:
+    """The stem of the volume's file under the VM's namespace directory.
+
+    A persistent volume's name comes from the message. It must be a single
+    path component, or the file would resolve outside the namespace.
+    """
+    if not isinstance(volume, PersistentVolume):
+        return "rootfs"
+    name = volume.name
+    if not name or name in (".", "..") or "/" in name or "\0" in name:
+        msg = f"Invalid persistent volume name: {name!r}"
+        raise VmSetupError(msg)
+    return name
+
+
 async def create_ext4(path: Path, size_mib: int) -> bool:
     if path.is_file():
         logger.debug(f"File already exists, skipping ext4 creation on {path}")
@@ -461,7 +476,7 @@ async def create_ext4(path: Path, size_mib: int) -> bool:
 async def create_volume_file(
     volume: PersistentVolume | RootfsVolume, namespace: str, *, pool0_only: bool = False
 ) -> Path:
-    volume_name = volume.name if isinstance(volume, PersistentVolume) else "rootfs"
+    volume_name = checked_volume_name(volume)
     # Assume that the main filesystem format is BTRFS
     # Off the loop: placement reads every pool's free space and can call the
     # reclaimer's evictor (the agent's room_maker hook), which walks pools and
@@ -548,7 +563,7 @@ async def create_devmapper(
     only used by QEMU instances today, but the flag is threaded through so
     that assumption never has to hold silently.
     """
-    volume_name = volume.name if isinstance(volume, PersistentVolume) else "rootfs"
+    volume_name = checked_volume_name(volume)
     mapped_volume_name = f"{namespace}_{volume_name}"
     # Refused before anything is built: "base" is this VM's own base device,
     # and dmsetup rejects a name over its limit once the loop is attached.
@@ -753,15 +768,15 @@ async def get_volume_path(volume: MachineVolume, namespace: str, *, pool0_only: 
         ref = volume.ref
         return await get_existing_file(ref)
     elif isinstance(volume, PersistentVolume | RootfsVolume):
-        volume_name = volume.name if isinstance(volume, PersistentVolume) else "rootfs"
+        volume_name = checked_volume_name(volume)
 
         if volume.persistence != VolumePersistence.host:
             msg = "Only 'host' persistence is supported"
             raise NotImplementedError(msg)
-        if not re.match(r"^[\w\-_/]+$", volume_name):
+        if not re.match(r"^[\w\-]+$", volume_name):
             # Sanitize volume names
             logger.debug(f"Invalid values for volume name: {volume_name!r} detected, sanitizing")
-            volume_name = re.sub(r"[^\w\-_]", "_", volume_name)
+            volume_name = re.sub(r"[^\w\-]", "_", volume_name)
         if volume.parent:
             # create_devmapper resolves its volume file through
             # create_volume_file, which is pool-aware; pool0_only rides along

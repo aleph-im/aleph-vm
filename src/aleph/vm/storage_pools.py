@@ -375,8 +375,21 @@ def select_pool(size_mib: int) -> StoragePool:
     return _select_from(get_pools(), size_mib)
 
 
+def _checked_filename(filename: str) -> str:
+    """``filename`` when it is a single path component.
+
+    Anything else, joined to ``{pool}/{namespace}``, resolves outside of it:
+    an absolute path replaces the whole prefix, ``..`` climbs out of it.
+    """
+    if filename in ("", ".", "..") or "/" in filename or "\0" in filename:
+        msg = f"Not a volume filename: {filename!r}"
+        raise ValueError(msg)
+    return filename
+
+
 def find_existing_volume(namespace: str, filename: str) -> Path | None:
     """The first ``{pool}/{namespace}/{filename}`` that exists, in pool order."""
+    _checked_filename(filename)
     matches = [pool.path / namespace / filename for pool in get_pools() if (pool.path / namespace / filename).is_file()]
     if not matches:
         return None
@@ -433,6 +446,7 @@ def volume_path_for(namespace: str, filename: str, size_mib: int, *, pool0_only:
     guest write to the chroot copy. Lookup still scans all pools (a legacy
     volume must keep booting), but a hit off pool 0 logs an error.
     """
+    _checked_filename(filename)
     pool0 = get_pools()[0]
     existing = find_existing_volume(namespace, filename)
     if existing is not None:
