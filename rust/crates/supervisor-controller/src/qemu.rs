@@ -254,7 +254,7 @@ pub fn build_argv(config: &QemuConfig) -> Vec<String> {
         config.vcpu_count.to_string(),
         "-drive".into(),
         format!(
-            "file={},media=disk,if=virtio,file.locking=off",
+            "file={},format=qcow2,media=disk,if=virtio,file.locking=off",
             config.image_path
         ),
         "-display".into(),

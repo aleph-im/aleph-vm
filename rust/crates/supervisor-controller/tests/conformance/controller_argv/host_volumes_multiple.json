@@ -34,7 +34,7 @@
     "-smp",
     "2",
     "-drive",
-    "file=/var/lib/aleph/vm/volumes/persistent/testhash/rootfs.qcow2,media=disk,if=virtio,file.locking=off",
+    "file=/var/lib/aleph/vm/volumes/persistent/testhash/rootfs.qcow2,format=qcow2,media=disk,if=virtio,file.locking=off",
     "-display",
     "none",
     "-monitor",
