@@ -209,6 +209,7 @@ struct TdxModuleBase {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct QeIdentity {
+    id: String,
     issue_date: String,
     next_update: String,
     mrsigner: String,
@@ -348,8 +349,17 @@ fn verify_qe_identity(collateral: &TdxCollateral, now: SystemTime) -> Result<QeI
         &collateral.qe_identity_issuer_chain,
         now,
     )?;
-    let qe_identity: QeIdentity = serde_json::from_str(&collateral.qe_identity)
-        .context("failed to parse QE Identity body")?;
+    parse_qe_identity(&collateral.qe_identity, now)
+}
+
+fn parse_qe_identity(body: &str, now: SystemTime) -> Result<QeIdentity> {
+    let qe_identity: QeIdentity =
+        serde_json::from_str(body).context("failed to parse QE Identity body")?;
+    // Intel signs the SGX QE and QVE identities with the same key: only the
+    // id tells them from the TD quoting enclave's.
+    if qe_identity.id != "TD_QE" {
+        bail!("QE Identity id is {:?}, not TD_QE", qe_identity.id);
+    }
     check_document_window(
         "QE Identity",
         &qe_identity.issue_date,
@@ -628,12 +638,40 @@ const TD_ATTRIBUTES_DEBUG: u8 = 0x01;
 /// a quote without it is not from one of our launches.
 const TD_ATTRIBUTES_SEPT_VE_DISABLE: u8 = 0x10;
 
+/// TD_ATTRIBUTES.MIGRATABLE (bit 29, so bit 5 of byte 3). The host binds the
+/// migration TD that receives a migratable TD's state, and no register a
+/// caller pins covers that choice.
+const TD_ATTRIBUTES_MIGRATABLE: u8 = 0x20;
+
+/// TD_ATTRIBUTES.PERFMON (bit 63, so bit 7 of byte 7). Performance monitoring
+/// inside the TD weakens its side-channel protections; no launch sets it.
+const TD_ATTRIBUTES_PERFMON: u8 = 0x80;
+
 fn check_platform_gates(quote: &TdxQuote) -> Result<()> {
-    if quote.body.td_attributes[0] & TD_ATTRIBUTES_DEBUG != 0 {
+    let attributes = &quote.body.td_attributes;
+    if attributes[0] & TD_ATTRIBUTES_DEBUG != 0 {
         bail!("the TD is debuggable (TD_ATTRIBUTES.DEBUG set): the host can read guest memory");
     }
-    if quote.body.td_attributes[3] & TD_ATTRIBUTES_SEPT_VE_DISABLE == 0 {
+    if attributes[3] & TD_ATTRIBUTES_SEPT_VE_DISABLE == 0 {
         bail!("TD_ATTRIBUTES.SEPT_VE_DISABLE is clear: not a TD launched by this platform");
+    }
+    if attributes[3] & TD_ATTRIBUTES_MIGRATABLE != 0 {
+        bail!(
+            "the TD is migratable (TD_ATTRIBUTES.MIGRATABLE set): the host can hand its state to a migration TD"
+        );
+    }
+    if attributes[7] & TD_ATTRIBUTES_PERFMON != 0 {
+        bail!("TD_ATTRIBUTES.PERFMON is set: not a TD launched by this platform");
+    }
+    // A bound service TD (a migration TD is one) acts on the TD from outside
+    // its measured registers. TD report 1.0 bodies have no such binding.
+    let service_td_bound = quote
+        .body
+        .v15
+        .as_ref()
+        .is_some_and(|v15| v15.mrservicetd.iter().any(|byte| *byte != 0));
+    if service_td_bound {
+        bail!("a service TD is bound to the TD (MRSERVICETD is not zero)");
     }
     Ok(())
 }
@@ -1123,6 +1161,84 @@ mod tests {
         .unwrap_err()
         .to_string();
         assert!(err.contains("SEPT_VE_DISABLE"), "got: {err}");
+    }
+
+    #[test]
+    fn qe_identity_must_be_the_td_quoting_enclave() {
+        // The id lives in the signed body, so the check is exercised on the
+        // parsed body alone, like the TCB Info identity above.
+        let collateral = TdxCollateral::from_json(COLLATERAL_V4).unwrap();
+        let body = collateral.qe_identity.as_str();
+        assert!(
+            body.starts_with(r#"{"id":"TD_QE","#),
+            "fixture layout changed"
+        );
+        parse_qe_identity(body, now_v4()).expect("the genuine body parses");
+
+        for other in ["QE", "QVE"] {
+            let swapped = body.replacen(r#""id":"TD_QE""#, &format!(r#""id":"{other}""#), 1);
+            let err = parse_qe_identity(&swapped, now_v4())
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains("not TD_QE"), "got: {err}");
+        }
+    }
+
+    /// The error `evaluate_tcb` returns for the v4 fixture with one
+    /// TD_ATTRIBUTES byte OR-ed with `mask`.
+    fn gate_error_with_attribute(byte: usize, mask: u8) -> String {
+        let mut raw = QUOTE_V4.to_vec();
+        // TD_ATTRIBUTES: body offset 120, plus the 48-byte header.
+        assert_eq!(
+            raw[48 + 120 + byte] & mask,
+            0,
+            "the fixture has the bit clear"
+        );
+        raw[48 + 120 + byte] |= mask;
+        let quote = parse_tdx_quote(&raw).unwrap();
+        let collateral = TdxCollateral::from_json(COLLATERAL_V4).unwrap();
+        evaluate_tcb(
+            &quote,
+            &collateral,
+            &pck_leaf(QUOTE_V4),
+            now_v4(),
+            &TdxTcbPolicy::default(),
+        )
+        .unwrap_err()
+        .to_string()
+    }
+
+    #[test]
+    fn rejects_migratable_td() {
+        let err = gate_error_with_attribute(3, 0x20);
+        assert!(err.contains("migratable"), "got: {err}");
+    }
+
+    #[test]
+    fn rejects_td_with_perfmon() {
+        let err = gate_error_with_attribute(7, 0x80);
+        assert!(err.contains("PERFMON"), "got: {err}");
+    }
+
+    #[test]
+    fn rejects_td_with_a_bound_service_td() {
+        let mut quote = parse_tdx_quote(QUOTE_V4).unwrap();
+        check_platform_gates(&quote).expect("the genuine quote passes the gates");
+
+        quote.body.v15 = Some(TdReport15Extension {
+            tee_tcb_svn2: [0u8; 16],
+            mrservicetd: [0u8; 48],
+        });
+        check_platform_gates(&quote).expect("an unbound TD report 1.5 body passes");
+
+        let mut mrservicetd = [0u8; 48];
+        mrservicetd[47] = 1;
+        quote.body.v15 = Some(TdReport15Extension {
+            tee_tcb_svn2: [0u8; 16],
+            mrservicetd,
+        });
+        let err = check_platform_gates(&quote).unwrap_err().to_string();
+        assert!(err.contains("service TD"), "got: {err}");
     }
 
     #[test]

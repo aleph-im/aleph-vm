@@ -118,6 +118,9 @@ pub struct TdxVerification {
     pub tcb: TdxTcbOutcome,
     pub registers: TdxRegisters,
     pub report_data: [u8; 64],
+    /// The signed TD_ATTRIBUTES, little-endian. The gates already refuse
+    /// DEBUG, MIGRATABLE and PERFMON; surfaced for callers that pin more.
+    pub td_attributes: [u8; 8],
 }
 
 /// Fully verify a parsed TDX quote: chain and signatures, then TCB
@@ -135,6 +138,7 @@ pub fn verify_tdx_quote(
         tcb,
         registers: extract_registers(&quote.body),
         report_data: quote.body.report_data,
+        td_attributes: quote.body.td_attributes,
     })
 }
 
