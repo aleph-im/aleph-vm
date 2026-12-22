@@ -23,6 +23,7 @@ from aleph.vm.backup.staging import (  # noqa: F401
     download_volume_by_ref,
     get_backup_directory,
 )
+from aleph.vm.qcow2 import require_standalone_qcow2
 from aleph.vm.utils import run_in_subprocess
 
 logger = logging.getLogger(__name__)
@@ -104,12 +105,17 @@ async def create_qemu_disk_backup(
 
 
 async def verify_qemu_disk(disk_path: Path) -> None:
-    """Verify a QCOW2 disk image using ``qemu-img check``.
+    """Verify a standalone QCOW2 disk image using ``qemu-img check``.
 
-    Raises ``subprocess.CalledProcessError`` if the check fails.
+    Raises ``UnsafeDiskImageError`` if the image is not a QCOW2 or names a
+    backing file or an external data file, ``subprocess.CalledProcessError``
+    if the check fails.
     """
     qemu_img = _require_qemu_img()
-    await run_in_subprocess([qemu_img, "check", str(disk_path)])
+    # Before qemu-img opens it, and with the format pinned: a probed format
+    # could be one that references other files (a VMDK descriptor).
+    require_standalone_qcow2(disk_path)
+    await run_in_subprocess([qemu_img, "check", "-f", "qcow2", str(disk_path)])
 
 
 async def get_qemu_disk_virtual_size(disk_path: Path) -> int:

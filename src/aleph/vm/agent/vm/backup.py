@@ -52,6 +52,7 @@ from aleph.vm.backup.types import (
     BackupStatus,
     InvalidRestoreImageError,
 )
+from aleph.vm.qcow2 import UnsafeDiskImageError
 from aleph.vm.storage import DEVICE_MAPPER_DIRECTORY
 from aleph.vm.supervisor_interface.abc import Supervisor
 from aleph.vm.supervisor_interface.errors import SupervisorError
@@ -401,7 +402,7 @@ class BackupManager:
                 await asyncio.to_thread(_extract_rootfs_member, tar_path, staging)
                 try:
                     await verify_qemu_disk(staging)
-                except subprocess.CalledProcessError as exc:
+                except (subprocess.CalledProcessError, UnsafeDiskImageError) as exc:
                     msg = f"Backup {backup_id} holds a corrupt rootfs image"
                     raise InvalidRestoreImageError(msg) from exc
                 await self._swap_rootfs(vm_hash, staging, disks.rootfs)
@@ -419,7 +420,7 @@ class BackupManager:
             raise FileNotFoundError(msg)
         try:
             await verify_qemu_disk(image)
-        except subprocess.CalledProcessError as exc:
+        except (subprocess.CalledProcessError, UnsafeDiskImageError) as exc:
             msg = f"Restore image {image.name} is not a valid QCOW2 disk"
             raise InvalidRestoreImageError(msg) from exc
         if max_virtual_size_bytes:

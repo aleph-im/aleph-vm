@@ -9,6 +9,12 @@ from pathlib import Path
 
 import aiohttp
 
+from aleph.vm.qcow2 import (
+    UnsafeDiskImageError,
+    read_qcow2_header,
+    reject_external_references,
+)
+
 logger = logging.getLogger(__name__)
 
 
@@ -52,9 +58,21 @@ async def rebase_overlay(overlay_path: Path, parent_path: Path, parent_format: s
         msg = "qemu-img not found in PATH"
         raise RuntimeError(msg)
 
+    # The overlay came from another node. Its backing file is rewritten
+    # below; an external data file would survive the rebase.
+    try:
+        header = read_qcow2_header(overlay_path)
+    except UnsafeDiskImageError as error:
+        raise RuntimeError(str(error)) from error
+    if header is None or header.has_external_data_file:
+        msg = f"Migrated disk {overlay_path.name} is not a plain QCOW2 overlay"
+        raise RuntimeError(msg)
+
     proc = await asyncio.create_subprocess_exec(
         qemu_img,
         "rebase",
+        "-f",
+        "qcow2",
         "-u",
         "-b",
         str(parent_path),
@@ -78,6 +96,12 @@ async def detect_parent_format(parent_path: Path) -> str:
     if not qemu_img:
         msg = "qemu-img not found in PATH"
         raise RuntimeError(msg)
+
+    # The parent is the tenant's image: judged before qemu-img opens it.
+    try:
+        reject_external_references(parent_path)
+    except UnsafeDiskImageError as error:
+        raise RuntimeError(str(error)) from error
 
     proc = await asyncio.create_subprocess_exec(
         qemu_img,

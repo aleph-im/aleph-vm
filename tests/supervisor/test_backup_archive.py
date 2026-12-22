@@ -1,5 +1,6 @@
 import json
 import os
+import struct
 import subprocess
 import tarfile
 import time
@@ -22,6 +23,16 @@ from aleph.vm.backup.archive import (
     restore_rootfs,
     verify_qemu_disk,
 )
+from aleph.vm.qcow2 import UnsafeDiskImageError
+
+EXTERNAL_DATA_FILE = 1 << 2
+
+
+def qcow2_header(*, backing_offset: int = 0, backing_size: int = 0, incompatible: int = 0) -> bytes:
+    """A version 3 QCOW2 header, enough for the checks that read it."""
+    raw = struct.pack(">4sIQI", b"QFI\xfb", 3, backing_offset, backing_size).ljust(72, b"\0")
+    return (raw + struct.pack(">Q", incompatible)).ljust(104, b"\0")
+
 
 # --- get_backup_directory ---
 
@@ -200,7 +211,7 @@ async def test_create_backup_subprocess_failure(mocker, tmp_path):
 @pytest.mark.asyncio
 async def test_verify_qemu_disk_success(mocker, tmp_path):
     disk = tmp_path / "disk.qcow2"
-    disk.write_bytes(b"\x00" * 64)
+    disk.write_bytes(qcow2_header())
 
     mocker.patch(
         "aleph.vm.backup.archive.shutil.which",
@@ -216,7 +227,7 @@ async def test_verify_qemu_disk_success(mocker, tmp_path):
 
     mock_run.assert_called_once()
     cmd = mock_run.call_args[0][0]
-    assert cmd == ["/usr/bin/qemu-img", "check", str(disk)]
+    assert cmd == ["/usr/bin/qemu-img", "check", "-f", "qcow2", str(disk)]
 
 
 @pytest.mark.asyncio
@@ -233,7 +244,7 @@ async def test_verify_qemu_disk_missing_tool(mocker, tmp_path):
 @pytest.mark.asyncio
 async def test_verify_qemu_disk_failure(mocker, tmp_path):
     disk = tmp_path / "disk.qcow2"
-    disk.write_bytes(b"\x00" * 64)
+    disk.write_bytes(qcow2_header())
 
     mocker.patch(
         "aleph.vm.backup.archive.shutil.which",
@@ -246,6 +257,36 @@ async def test_verify_qemu_disk_failure(mocker, tmp_path):
 
     with pytest.raises(subprocess.CalledProcessError):
         await verify_qemu_disk(disk)
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        qcow2_header(backing_offset=0x200, backing_size=11),
+        qcow2_header(incompatible=EXTERNAL_DATA_FILE),
+        b"not-a-qcow2-image",
+    ],
+    ids=["backing-file", "external-data-file", "not-qcow2"],
+)
+@pytest.mark.asyncio
+async def test_verify_qemu_disk_refuses_unsafe_image_before_qemu_img(mocker, tmp_path, content):
+    disk = tmp_path / "disk.qcow2"
+    disk.write_bytes(content)
+
+    mocker.patch(
+        "aleph.vm.backup.archive.shutil.which",
+        return_value="/usr/bin/qemu-img",
+    )
+    mock_run = AsyncMock()
+    mocker.patch(
+        "aleph.vm.backup.archive.run_in_subprocess",
+        mock_run,
+    )
+
+    with pytest.raises(UnsafeDiskImageError):
+        await verify_qemu_disk(disk)
+
+    mock_run.assert_not_called()
 
 
 # --- get_qemu_disk_virtual_size ---

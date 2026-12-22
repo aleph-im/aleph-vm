@@ -32,6 +32,7 @@ from aleph_message.models.execution.volume import PersistentVolume, VolumePersis
 from aleph.vm.conf import settings
 from aleph.vm.host_volumes import HostVolume, host_volumes_from_message
 from aleph.vm.program_config import Interface
+from aleph.vm.qcow2 import UnsafeDiskImageError, reject_external_references
 from aleph.vm.storage import (
     get_code_path,
     get_data_path,
@@ -56,6 +57,14 @@ async def _make_writable_volume(
         raise VmSetupError(msg)
 
     volume_name = volume_file_stem(volume)
+
+    # The parent is the tenant's image: judged before qemu-img opens it, and
+    # before an existing overlay on top of it is reused.
+    try:
+        reject_external_references(parent_image_path)
+    except UnsafeDiskImageError as error:
+        msg = f"Refusing the parent image of {volume_name}: {error}"
+        raise VmSetupError(msg) from error
 
     # detect the image format
     out_json = await run_in_subprocess([qemu_img_path, "info", str(parent_image_path), "--output=json"])

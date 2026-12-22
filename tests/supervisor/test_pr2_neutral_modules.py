@@ -10,6 +10,7 @@ which is mocked here. No QEMU/Firecracker/SEV is exercised.
 from __future__ import annotations
 
 import json
+import struct
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
@@ -140,6 +141,21 @@ async def test_download_volume_by_ref(monkeypatch, tmp_path):
 # --------------------------------------------------------------------------- #
 
 
+EXTERNAL_DATA_FILE = 1 << 2
+
+
+def qcow2_header(*, backing_offset: int = 0, backing_size: int = 0, incompatible: int = 0) -> bytes:
+    """A version 3 QCOW2 header, enough for the checks that read it."""
+    raw = struct.pack(">4sIQI", b"QFI\xfb", 3, backing_offset, backing_size).ljust(72, b"\0")
+    return (raw + struct.pack(">Q", incompatible)).ljust(104, b"\0")
+
+
+def _parent_image(tmp_path, content: bytes | None = None) -> Path:
+    parent = tmp_path / "parent.qcow2"
+    parent.write_bytes(qcow2_header() if content is None else content)
+    return parent
+
+
 def _persistent_volume(name="vol1", size_mib=8, persistence="store"):
     volume = MagicMock()
     volume.__class__ = PersistentVolume
@@ -157,19 +173,19 @@ async def test_make_writable_volume_requires_qemu_img(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_make_writable_volume_unknown_format(monkeypatch):
+async def test_make_writable_volume_unknown_format(monkeypatch, tmp_path):
     monkeypatch.setattr(downloader.shutil, "which", lambda _: "/usr/bin/qemu-img")
     monkeypatch.setattr(downloader, "run_in_subprocess", AsyncMock(return_value=json.dumps({})))
     with pytest.raises(VmSetupError, match="Failed to detect format"):
-        await downloader._make_writable_volume(Path("/parent.qcow2"), _persistent_volume(), "ns")
+        await downloader._make_writable_volume(_parent_image(tmp_path), _persistent_volume(), "ns")
 
 
 @pytest.mark.asyncio
-async def test_make_writable_volume_unhandled_format(monkeypatch):
+async def test_make_writable_volume_unhandled_format(monkeypatch, tmp_path):
     monkeypatch.setattr(downloader.shutil, "which", lambda _: "/usr/bin/qemu-img")
     monkeypatch.setattr(downloader, "run_in_subprocess", AsyncMock(return_value=json.dumps({"format": "vmdk"})))
     with pytest.raises(VmSetupError, match="unhandled by QEMU"):
-        await downloader._make_writable_volume(Path("/parent.qcow2"), _persistent_volume(), "ns")
+        await downloader._make_writable_volume(_parent_image(tmp_path), _persistent_volume(), "ns")
 
 
 @pytest.mark.asyncio
@@ -179,7 +195,7 @@ async def test_make_writable_volume_creates_image(monkeypatch, tmp_path):
     run = AsyncMock(return_value=json.dumps({"format": "qcow2"}))
     monkeypatch.setattr(downloader, "run_in_subprocess", run)
 
-    dest = await downloader._make_writable_volume(Path("/parent.qcow2"), _persistent_volume(name="data"), "ns")
+    dest = await downloader._make_writable_volume(_parent_image(tmp_path), _persistent_volume(name="data"), "ns")
 
     assert dest == tmp_path / "ns" / "data.qcow2"
     assert dest.parent.is_dir()
@@ -204,12 +220,41 @@ async def test_make_writable_volume_keeps_host_persisted(monkeypatch, tmp_path):
     existing.write_bytes(b"keep me")
 
     volume = _persistent_volume(name="vol1", persistence=VolumePersistence.host)
-    dest = await downloader._make_writable_volume(Path("/parent.qcow2"), volume, "ns")
+    dest = await downloader._make_writable_volume(_parent_image(tmp_path), volume, "ns")
 
     assert dest == existing
     assert dest.read_bytes() == b"keep me"  # untouched
     # only the info call ran, never the create
     assert run.await_count == 1
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        qcow2_header(backing_offset=0x200, backing_size=11),
+        qcow2_header(incompatible=EXTERNAL_DATA_FILE),
+    ],
+    ids=["backing-file", "external-data-file"],
+)
+@pytest.mark.asyncio
+async def test_make_writable_volume_refuses_parent_with_external_references(monkeypatch, tmp_path, content):
+    """A parent naming a backing or data file is refused before qemu-img
+    opens it, even when an overlay on top of it already exists."""
+    from aleph_message.models.execution.volume import VolumePersistence
+
+    monkeypatch.setattr(downloader.shutil, "which", lambda _: "/usr/bin/qemu-img")
+    monkeypatch.setattr(downloader.settings, "PERSISTENT_VOLUMES_DIR", tmp_path, raising=False)
+    run = AsyncMock(return_value=json.dumps({"format": "qcow2"}))
+    monkeypatch.setattr(downloader, "run_in_subprocess", run)
+    existing = tmp_path / "ns" / "vol1.qcow2"
+    existing.parent.mkdir(parents=True)
+    existing.write_bytes(b"overlay")
+
+    volume = _persistent_volume(name="vol1", persistence=VolumePersistence.host)
+    with pytest.raises(VmSetupError, match="Refusing the parent image"):
+        await downloader._make_writable_volume(_parent_image(tmp_path, content), volume, "ns")
+
+    run.assert_not_awaited()
 
 
 # --------------------------------------------------------------------------- #

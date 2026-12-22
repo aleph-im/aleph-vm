@@ -1075,3 +1075,82 @@ async def test_import_admits_from_the_message_before_any_download(tmp_path, monk
     get_parent.assert_not_awaited()
     download.assert_not_awaited()
     assert not (tmp_path / str(vm_hash)).exists()
+
+
+def _qcow2_header(*, backing_offset: int = 0, backing_size: int = 0, incompatible: int = 0) -> bytes:
+    import struct
+
+    raw = struct.pack(">4sIQI", b"QFI\xfb", 3, backing_offset, backing_size).ljust(72, b"\0")
+    return (raw + struct.pack(">Q", incompatible)).ljust(104, b"\0")
+
+
+@pytest.mark.parametrize(
+    "content",
+    [_qcow2_header(incompatible=1 << 2), b"not-a-qcow2-image"],
+    ids=["external-data-file", "not-qcow2"],
+)
+@pytest.mark.asyncio
+async def test_rebase_overlay_refuses_unsafe_overlay(tmp_path, monkeypatch, content):
+    """An overlay received from another node is refused before qemu-img
+    opens it when it stores its data elsewhere or is not a QCOW2."""
+    from aleph.vm.agent.migration import helpers
+
+    ran = tmp_path / "ran"
+    fake_qemu_img = tmp_path / "qemu-img"
+    fake_qemu_img.write_text(f"#!/bin/sh\ntouch {ran}\n")
+    fake_qemu_img.chmod(0o755)
+    monkeypatch.setattr(helpers.shutil, "which", lambda _name: str(fake_qemu_img))
+    overlay = tmp_path / "rootfs.qcow2"
+    overlay.write_bytes(content)
+
+    with pytest.raises(RuntimeError):
+        await helpers.rebase_overlay(overlay, tmp_path / "parent.qcow2", "qcow2")
+
+    assert not ran.exists()
+
+
+@pytest.mark.asyncio
+async def test_rebase_overlay_accepts_overlay_with_backing_file(tmp_path, monkeypatch):
+    """The source's backing path is expected: the rebase rewrites it."""
+    from aleph.vm.agent.migration import helpers
+
+    args_file = tmp_path / "args"
+    fake_qemu_img = tmp_path / "qemu-img"
+    fake_qemu_img.write_text(f'#!/bin/sh\necho "$@" > {args_file}\n')
+    fake_qemu_img.chmod(0o755)
+    monkeypatch.setattr(helpers.shutil, "which", lambda _name: str(fake_qemu_img))
+    overlay = tmp_path / "rootfs.qcow2"
+    overlay.write_bytes(_qcow2_header(backing_offset=0x200, backing_size=11))
+    parent = tmp_path / "parent.qcow2"
+
+    await helpers.rebase_overlay(overlay, parent, "raw")
+
+    assert args_file.read_text().split() == [
+        "rebase",
+        "-f",
+        "qcow2",
+        "-u",
+        "-b",
+        str(parent),
+        "-F",
+        "raw",
+        str(overlay),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_detect_parent_format_refuses_parent_with_backing_file(tmp_path, monkeypatch):
+    from aleph.vm.agent.migration import helpers
+
+    ran = tmp_path / "ran"
+    fake_qemu_img = tmp_path / "qemu-img"
+    fake_qemu_img.write_text(f"#!/bin/sh\ntouch {ran}\n")
+    fake_qemu_img.chmod(0o755)
+    monkeypatch.setattr(helpers.shutil, "which", lambda _name: str(fake_qemu_img))
+    parent = tmp_path / "parent.qcow2"
+    parent.write_bytes(_qcow2_header(backing_offset=0x200, backing_size=11))
+
+    with pytest.raises(RuntimeError, match="backing file"):
+        await helpers.detect_parent_format(parent)
+
+    assert not ran.exists()
