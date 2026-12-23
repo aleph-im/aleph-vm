@@ -20,5 +20,9 @@ Restart=on-failure
 KillMode=mixed
 TimeoutStopSec=60
 
+# QEMU guest serial output is streamed to journald from this unit.
+LogRateLimitIntervalSec=30s
+LogRateLimitBurst=2000
+
 [Install]
 WantedBy=multi-user.target
