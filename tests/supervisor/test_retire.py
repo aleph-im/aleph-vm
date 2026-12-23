@@ -137,7 +137,7 @@ async def test_recreate_releases_a_non_persistent_reservation(env):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("reason", [RetireReason.GONE, RetireReason.ERASE, RetireReason.FAILED_CREATE])
+@pytest.mark.parametrize("reason", [RetireReason.ERASE, RetireReason.FAILED_CREATE])
 async def test_purging_reasons_under_reap(env, monkeypatch, reason):
     monkeypatch.setattr(settings, "VOLUME_RETENTION", "reap")
 
@@ -150,6 +150,27 @@ async def test_purging_reasons_under_reap(env, monkeypatch, reason):
     assert not env["staging"].exists()
     assert ItemHash(VM_HASH) not in env["registry"]
     env["delete_records"].assert_awaited_once_with(VM_HASH)
+    env["purge_backups"].assert_called_once_with(VM_HASH)
+
+
+@pytest.mark.asyncio
+async def test_gone_under_reap_marks_volumes_for_delayed_reap(env, monkeypatch, pools):  # noqa: F811
+    """Reap no longer wipes a gone VM at once: the volumes are marked and the
+    reconciler deletes them only after VOLUME_REAP_GRACE (72h by default)."""
+    monkeypatch.setattr(settings, "VOLUME_RETENTION", "reap")
+
+    await retire_vm(VM_HASH, RetireReason.GONE, supervisor=env["supervisor"], registry=env["registry"])
+
+    assert env["rootfs"].exists()
+    assert env["data"].exists()
+    marker = read_marker(pools["pool0"] / VM_HASH)
+    assert marker is not None and marker.reason == "gone"
+    assert marker.depends_on == ("parent-ref",)
+    assert marker.owner == OWNER
+    assert read_marker(pools["pool1"] / VM_HASH) is not None
+    assert not env["session"].exists()
+    assert not env["staging"].exists()
+    assert ItemHash(VM_HASH) not in env["registry"]
     env["purge_backups"].assert_called_once_with(VM_HASH)
 
 
@@ -363,7 +384,10 @@ async def test_a_failing_device_teardown_does_not_abort_the_retire(env, monkeypa
 
     assert "device busy" in caplog.text
     assert ItemHash(VM_HASH) not in env["registry"]
-    assert not env["rootfs"].exists()
+    # GONE retains the volumes for the reap grace period even when a device
+    # teardown failed; the marker lets the reconciler retry the purge later.
+    assert env["rootfs"].exists()
+    assert read_marker(env["rootfs"].parent) is not None
 
 
 @pytest.mark.asyncio

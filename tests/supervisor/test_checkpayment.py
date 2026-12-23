@@ -4,6 +4,7 @@ import pytest
 from aleph_message.models import Chain, InstanceContent, ItemHash, PaymentType
 from aleph_message.status import MessageStatus
 
+from aleph.vm.agent.payment import BalanceUnavailableError
 from aleph.vm.agent.tasks import _group_executions_by_payment, check_payment
 from aleph.vm.agent.vm.retire import RetireReason
 from aleph.vm.agent.vm_registry import AgentVmRegistry
@@ -441,3 +442,105 @@ async def test_insufficient_stream_retires_as_gone(mocker, fake_instance_content
     await _sweep_until_confirmed(supervisor, registry, retire)
 
     retire.assert_awaited_once_with(vm_hash, RetireReason.GONE, supervisor=supervisor, registry=registry)
+
+
+@pytest.mark.asyncio
+async def test_unavailable_credit_balance_never_retires_a_vm(mocker, fake_instance_content):
+    """A 404 or malformed balance response is unknown, not zero: it must not
+    count as a payment shortfall even when it persists for many sweeps."""
+    from aleph.vm.agent import tasks
+
+    mocker.patch.object(settings, "ALLOW_VM_NETWORKING", False)
+    mocker.patch("aleph.vm.agent.tasks.get_community_wallet_address", return_value="0x" + "1" * 40)
+    mocker.patch("aleph.vm.agent.tasks.get_message_status", return_value=MessageStatus.PROCESSED)
+    mocker.patch(
+        "aleph.vm.agent.tasks.fetch_credit_balance_of_address",
+        side_effect=BalanceUnavailableError("HTTP 404"),
+    )
+    retire = mocker.patch("aleph.vm.agent.tasks.retire_vm", new_callable=AsyncMock)
+    tasks._shortfall_strike_count.clear()
+
+    content = fake_instance_content | {"payment": {"type": "credit", "chain": "ETH"}}
+    message = InstanceContent.model_validate(content)
+    hash = "decadecadecadecadecadecadecadecadecadecadecadecadecadecadecadeca"
+    registry = _make_registry()
+    registry.record(ItemHash(hash), message=message, original=message, persistent=False)
+    supervisor = _make_supervisor([_make_info(hash)])
+
+    for _ in range(tasks.STOP_AFTER_CONFIRMATIONS + 2):
+        await check_payment(supervisor=supervisor, registry=registry)
+
+    retire.assert_not_awaited()
+    assert tasks._shortfall_strike_count == {}
+
+
+@pytest.mark.asyncio
+async def test_unavailable_credit_balance_neither_increments_nor_resets_strikes(mocker, fake_instance_content):
+    """Two confirmed shortfalls followed by an unknown answer keeps the two
+    confirmations and adds nothing; the next real shortfall retires the VM."""
+    from aleph.vm.agent import tasks
+
+    mocker.patch.object(settings, "ALLOW_VM_NETWORKING", False)
+    mocker.patch("aleph.vm.agent.tasks.get_community_wallet_address", return_value="0x" + "1" * 40)
+    mocker.patch("aleph.vm.agent.tasks.get_message_status", return_value=MessageStatus.PROCESSED)
+    mocker.patch("aleph.vm.agent.tasks.compute_required_credit_balance", return_value=100)
+    balance = mocker.patch(
+        "aleph.vm.agent.tasks.fetch_credit_balance_of_address",
+        side_effect=[
+            0,
+            0,
+            BalanceUnavailableError("HTTP 404"),
+            0,
+        ],
+    )
+    retire = mocker.patch("aleph.vm.agent.tasks.retire_vm", new_callable=AsyncMock)
+    tasks._shortfall_strike_count.clear()
+
+    content = fake_instance_content | {"payment": {"type": "credit", "chain": "ETH"}}
+    message = InstanceContent.model_validate(content)
+    hash = "decadecadecadecadecadecadecadecadecadecadecadecadecadecadecadeca"
+    registry = _make_registry()
+    registry.record(ItemHash(hash), message=message, original=message, persistent=False)
+    supervisor = _make_supervisor([_make_info(hash)])
+
+    await check_payment(supervisor=supervisor, registry=registry)
+    await check_payment(supervisor=supervisor, registry=registry)
+    assert tasks._shortfall_strike_count == {hash: 2}
+    retire.assert_not_awaited()
+
+    await check_payment(supervisor=supervisor, registry=registry)
+    assert tasks._shortfall_strike_count == {hash: 2}
+    retire.assert_not_awaited()
+    assert balance.await_count == 3
+
+    await check_payment(supervisor=supervisor, registry=registry)
+    retire.assert_awaited_once_with(ItemHash(hash), RetireReason.GONE, supervisor=supervisor, registry=registry)
+
+
+@pytest.mark.asyncio
+async def test_unavailable_holder_balance_never_retires_a_vm(mocker, fake_instance_content):
+    """The hold balance path also treats an unavailable answer as unknown."""
+    from aleph.vm.agent import tasks
+
+    mocker.patch.object(settings, "ALLOW_VM_NETWORKING", False)
+    mocker.patch("aleph.vm.agent.tasks.get_community_wallet_address", return_value="0x" + "1" * 40)
+    mocker.patch("aleph.vm.agent.tasks.get_message_status", return_value=MessageStatus.PROCESSED)
+    mocker.patch(
+        "aleph.vm.agent.tasks.fetch_balance_of_address",
+        side_effect=BalanceUnavailableError("HTTP 404"),
+    )
+    retire = mocker.patch("aleph.vm.agent.tasks.retire_vm", new_callable=AsyncMock)
+    tasks._shortfall_strike_count.clear()
+
+    content = fake_instance_content | {"payment": {"type": "hold", "chain": "ETH"}}
+    message = InstanceContent.model_validate(content)
+    hash = "decadecadecadecadecadecadecadecadecadecadecadecadecadecadecadeca"
+    registry = _make_registry()
+    registry.record(ItemHash(hash), message=message, original=message, persistent=False)
+    supervisor = _make_supervisor([_make_info(hash, confidential=True)])
+
+    for _ in range(tasks.STOP_AFTER_CONFIRMATIONS + 2):
+        await check_payment(supervisor=supervisor, registry=registry)
+
+    retire.assert_not_awaited()
+    assert tasks._shortfall_strike_count == {}

@@ -460,7 +460,7 @@ site that does not say what it means is how disks leaked in the first place.
 | Reason | Volumes | Registry, ports | Session, staging, backups |
 |--------|---------|-----------------|---------------------------|
 | `RECREATE` | untouched | kept; non-persistent reservation released | untouched |
-| `GONE` | `reap`: purged; `keep`: marked reclaimable | dropped | removed |
+| `GONE` | marked reclaimable; `reap`: deleted after grace, `keep`: budgeted | dropped | removed |
 | `ERASE` | purged, whatever the policy | dropped | removed |
 | `FAILED_CREATE` | purged, whatever the policy | dropped | removed |
 
@@ -483,15 +483,18 @@ rehydrated empty while the supervisor still runs VMs.
 
 A payment shortfall is a stopped payment: when the held balance, the credit
 balance or the stream no longer covers the VMs it pays for, the payment
-monitor retires them `GONE`, so under the default `reap` their volumes are
-purged at once. This is a change from 1.x, which stopped such a VM but kept
-its record and disks for a later top-up, and then never reclaimed them. A
-node that wants to give a re-paying owner a grace period runs
-`VOLUME_RETENTION=keep`: the marker carries the owner, and a re-created VM
-adopts its retained directory untouched.
+monitor retires them `GONE`. Their volumes are marked reclaimable instead of
+being purged at once. The default `VOLUME_RETENTION=keep` retains them
+within `VOLUME_RETENTION_BUDGET`; `VOLUME_RETENTION=reap` deletes them only
+after `VOLUME_REAP_GRACE` (72 hours by default). The marker carries the
+owner, and a re-created VM adopts its retained directory untouched. An
+unreadable balance (HTTP 404, malformed response, missing field, timeout or
+network error) is unknown, not zero, and never counts as a payment
+shortfall; it fails open, so non-payment retirement pauses for those VMs
+while the balance API is unavailable.
 
 `ERASE` is answered whenever the node still holds something for the hash:
-a registry record, or a retained directory left by a `GONE` under `keep`.
+a registry record, or a retained directory left by a `GONE`.
 The supervisor's own knowledge of the VM is not a precondition (it forgets
 a VM on restart, while the disks stay), so `operate_erase` 404s only when
 neither the registry nor a marker knows the hash. Ownership is always

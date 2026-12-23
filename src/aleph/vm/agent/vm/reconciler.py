@@ -64,6 +64,7 @@ from aleph.vm.agent.vm.reclaimable import (
     adopt,
     clear_marker,
     directory_size_bytes,
+    eligible_for_eviction,
     mark_reclaimable,
     namespace_size_bytes,
     read_marker,
@@ -112,7 +113,6 @@ _creating: dict[str, _CreateState] = {}
 
 @dataclass
 class ReconcileReport:
-    purged_orphans: list[str] = field(default_factory=list)
     marked_orphans: list[str] = field(default_factory=list)
     evicted: list[str] = field(default_factory=list)
     cache_evicted: list[Path] = field(default_factory=list)
@@ -123,7 +123,7 @@ class ReconcileReport:
 
     def summary(self) -> str:
         return (
-            f"orphans purged={len(self.purged_orphans)} marked={len(self.marked_orphans)}, "
+            f"orphans marked={len(self.marked_orphans)}, "
             f"evicted={len(self.evicted)}, parts={self.parts_removed}, side dirs={self.side_dirs_removed}, "
             f"cache entries={len(self.cache_evicted)}, "
             f"backups={self.backups_removed}, freed={self.bytes_freed} bytes"
@@ -361,7 +361,7 @@ def reconcile_storage(
     _reconcile_namespaces(now, guard, report, dry_run=dry_run, is_live=is_live)
     _sweep_parts(now, guard, report, dry_run=dry_run)
     _sweep_side_dirs(live, now, guard, report, dry_run=dry_run, is_live=is_live)
-    _enforce_retention_budget(report, dry_run=dry_run, is_live=is_live)
+    _enforce_retention_budget(report, now=now, dry_run=dry_run, is_live=is_live)
     _enforce_cache_budget(registry, live, report, dry_run=dry_run, is_live=is_live, live_known=live_known)
     if not dry_run:
         report.backups_removed = sweep_expired_backups(now)
@@ -446,34 +446,18 @@ def _reconcile_namespace(
     if not dry_run and not has_namespace_dirs(namespace):
         logger.debug("Skipping %s: another pass got there first", namespace)
         return True
-    keep = settings.VOLUME_RETENTION == "keep"
-    # Measured before the last liveness check: this walks every pool the VM is
-    # on, and the answer that decides must be the one taken after it.
-    freed = 0 if keep else namespace_size_bytes(namespace)
     if is_live(namespace) or is_creating(namespace):
         # A create that claimed the directory between the live snapshot and
         # this walk. Asked again here because the pass runs in a worker thread
         # while creates land on the event loop.
         logger.info("Skipping %s: a VM claimed it while this pass was walking", namespace)
         return True
-    if keep:
-        if not dry_run:
-            mark_reclaimable(namespace, "orphan", now=now)
-        report.marked_orphans.append(namespace)
-        return True
-    if dry_run:
-        report.purged_orphans.append(namespace)
-        report.bytes_freed += freed
-        return True
-    purge_vm_storage(namespace)
-    if has_namespace_dirs(namespace):
-        # purge_vm_storage refuses a directory a device-mapper target
-        # still holds. Nothing was freed, so nothing may be reported
-        # as freed; the next pass tries again.
-        logger.warning("Purge of %s left directories behind; not counting them as reclaimed", namespace)
-        return True
-    report.purged_orphans.append(namespace)
-    report.bytes_freed += freed
+    # Orphans are retained as reclaimable even under reap: the retention pass
+    # deletes them once their grace period has elapsed. Marking records the
+    # timestamp the grace is measured from.
+    if not dry_run:
+        mark_reclaimable(namespace, "orphan", now=now)
+    report.marked_orphans.append(namespace)
     return True
 
 
@@ -633,8 +617,8 @@ def retention_budget(pool: StoragePool) -> int | None:
     """Bytes of retained data ``pool`` may hold, or ``None`` when its size
     cannot be read and the budget therefore cannot be worked out.
 
-    Reap needs no size at all: it retains nothing, so a node switched from
-    keep to reap gives back everything marked, whatever the pool reports.
+    Reap needs no size at all: its markers expire after VOLUME_REAP_GRACE, so
+    the caller never needs the pool's size to decide whether to delete them.
     """
     if settings.VOLUME_RETENTION == "reap":
         return 0
@@ -691,6 +675,7 @@ def _evict(
 def _enforce_retention_budget(
     report: ReconcileReport,
     *,
+    now: datetime,
     dry_run: bool,
     is_live: Callable[[str], bool] | None = None,
 ) -> None:
@@ -711,6 +696,10 @@ def _enforce_retention_budget(
             continue
         total = sum(marker.size_bytes for _, marker in entries)
         for directory, marker in entries:
+            if not eligible_for_eviction(marker, now=now):
+                # Entries are oldest first: every later marker is at least
+                # as young, so none of the rest may be evicted either.
+                break
             if not reap and total <= budget:
                 break
             if directory.name in report.evicted:
@@ -797,7 +786,8 @@ def make_room(pool: StoragePool, needed_bytes: int, *, live: Collection[str] | N
     A marker on a directory a live VM owns is a bug (``_is_orphan`` clears
     those on every pass), but this runs on its own, off the create path, so
     callers should pass ``live`` (see ``live_hashes``) or have reconciled
-    first; a hash in ``live`` is never evicted.
+    first; a hash in ``live`` is never evicted. Under ``reap``, markers still
+    inside VOLUME_REAP_GRACE are not eligible, however tight the disk is.
 
     Synchronous, and called from placement: its callers wrap it in
     ``asyncio.to_thread`` so the walk and the removals stay off the event
@@ -814,7 +804,12 @@ def make_room(pool: StoragePool, needed_bytes: int, *, live: Collection[str] | N
     free = usage.free
     if free >= needed_bytes:
         return 0
-    entries = reclaimable_entries(pool.path)
+    now = datetime.now(tz=timezone.utc)
+    entries = [
+        (directory, marker)
+        for directory, marker in reclaimable_entries(pool.path)
+        if eligible_for_eviction(marker, now=now)
+    ]
     reclaimable = sum(directory_size_bytes(directory) for directory, _marker in entries)
     if free + reclaimable < needed_bytes:
         logger.info(
@@ -997,52 +992,57 @@ async def _pass(
 
 
 def _log_startup_preview(preview: ReconcileReport, *, refusal: str | None = None) -> None:
-    """Announce what the first pass is about to remove, per pool.
+    """Announce what the first pass is about to mark or evict, per pool.
 
-    On an upgraded node the first pass finds every directory leaked by the
-    bugs this work fixes, which under ``reap`` is a one-shot cleanup of
-    potentially a lot of data. The per-pool breakdown is
-    what lets an operator match the log against the disk whose free space
-    jumped.
+    On an upgraded node the first pass finds directories leaked by older
+    releases as orphans and marks them reclaimable. Under ``keep`` they then
+    fall under the retention budget; under ``reap`` only markers already past
+    VOLUME_REAP_GRACE are evicted in this pass, while newly marked ones wait
+    out the grace period. The per-pool breakdown shows which disk holds the
+    marked or evicted directories and how many bytes are involved.
 
     ``refusal`` turns the announcement into its opposite: the same figures,
-    said as what a trusted pass *would* have reclaimed, so the log never
-    reads "will purge N" immediately above "purging nothing".
+    said as what a trusted pass *would* have done, so the log never announces
+    marks or evictions immediately above a pass that makes none.
     """
-    namespaces = [*preview.purged_orphans, *preview.marked_orphans, *preview.evicted]
+    marked = preview.marked_orphans
+    evicted = preview.evicted
     if refusal is not None:
         logger.warning(
-            "Startup storage reconcile is running dry and will purge nothing: %s. A trusted pass would have "
-            "purged %d orphan(s), marked %d, evicted %d, about %d bytes (VOLUME_RETENTION=%s)",
+            "Startup storage reconcile is running dry and will touch no storage: %s. "
+            "A trusted pass would have marked %d orphan(s), evicted %d, freeing about %d bytes "
+            "(VOLUME_RETENTION=%s)",
             refusal,
-            len(preview.purged_orphans),
-            len(preview.marked_orphans),
-            len(preview.evicted),
+            len(marked),
+            len(evicted),
             preview.bytes_freed,
             settings.VOLUME_RETENTION,
         )
         return
-    if not namespaces:
+    if not marked and not evicted:
         return
     logger.warning(
-        "Startup storage reconcile will purge %d orphan(s), mark %d, evict %d, freeing about %d bytes "
+        "Startup storage reconcile will mark %d orphan(s) reclaimable, evict %d, freeing about %d bytes "
         "(VOLUME_RETENTION=%s)",
-        len(preview.purged_orphans),
-        len(preview.marked_orphans),
-        len(preview.evicted),
+        len(marked),
+        len(evicted),
         preview.bytes_freed,
         settings.VOLUME_RETENTION,
     )
     for pool in get_pools():
-        on_pool = [pool.path / namespace for namespace in namespaces if (pool.path / namespace).is_dir()]
-        if not on_pool:
+        marked_on_pool = [pool.path / namespace for namespace in marked if (pool.path / namespace).is_dir()]
+        evicted_on_pool = [pool.path / namespace for namespace in evicted if (pool.path / namespace).is_dir()]
+        if not marked_on_pool and not evicted_on_pool:
             continue
         logger.warning(
-            "Startup storage reconcile: pool %d (%s) gives back %d directory(ies), %d bytes",
+            "Startup storage reconcile: pool %d (%s) marks %d directory(ies) reclaimable (%d bytes), "
+            "evicts %d (%d bytes)",
             pool.index,
             pool.path,
-            len(on_pool),
-            sum(directory_size_bytes(directory) for directory in on_pool),
+            len(marked_on_pool),
+            sum(directory_size_bytes(directory) for directory in marked_on_pool),
+            len(evicted_on_pool),
+            sum(directory_size_bytes(directory) for directory in evicted_on_pool),
         )
 
 

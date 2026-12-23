@@ -59,9 +59,9 @@ _TERMINAL_STATUSES: frozenset[MessageStatus] = frozenset(
 )
 
 # Consecutive sweeps that must agree before a VM is stopped, for a terminal
-# message status and for a payment shortfall alike: one bad API answer must
-# not retire a running VM, and under VOLUME_RETENTION=reap a retirement also
-# purges its disks.
+# message status and a payment shortfall alike: one bad API answer must not
+# retire a running VM. An unavailable balance is not a shortfall at all; a
+# confirmed one retires GONE and its disks then follow VOLUME_RETENTION.
 # TODO: The CCN API sits behind a load balancer. If one backend is in
 # maintenance or lagging behind on message processing, it may report a
 # stale/different status. Consider querying multiple CCN nodes and
@@ -72,6 +72,7 @@ _shortfall_strike_count: dict[str, int] = {}
 
 from .messages import get_message_status
 from .payment import (
+    BalanceUnavailableError,
     compute_required_balance,
     compute_required_credit_balance,
     compute_required_flow,
@@ -390,7 +391,9 @@ async def check_payment(supervisor: Supervisor, registry: AgentVmRegistry):
     Stopping a VM here means retiring it as GONE: the record is dropped and the
     disks follow VOLUME_RETENTION. A VM is only retired once
     STOP_AFTER_CONFIRMATIONS consecutive sweeps found it short, or its message
-    in a terminal status.
+    in a terminal status. An unavailable balance (404, malformed response,
+    missing field, network error) is unknown rather than a shortfall: it adds
+    no confirmation and clears none.
     """
     # Take a single snapshot of all running VMs from the supervisor, dropping
     # ids that are not item hashes the way the reconciler's supervisor_hashes
@@ -429,6 +432,9 @@ async def check_payment(supervisor: Supervisor, registry: AgentVmRegistry):
     # The VMs this sweep would stop for payment, and why. Retired only once
     # enough consecutive sweeps agree, at the end.
     short: dict[ItemHash, str] = {}
+    # VMs whose balance could not be determined this sweep: unknown is not a
+    # shortfall, so these neither get a strike nor have their strikes cleared.
+    inconclusive: set[str] = set()
 
     # Check if the balance held in the wallet is sufficient holder tier resources (Not do it yet)
     for execution_address, chains in _group_executions_by_payment(infos, registry, PaymentType.hold).items():
@@ -436,7 +442,14 @@ async def check_payment(supervisor: Supervisor, registry: AgentVmRegistry):
             vm_infos = _youngest_last(i for i in vm_infos if i.confidential_mode is not ConfidentialMode.NONE)
             if not vm_infos:
                 continue
-            balance = await fetch_balance_of_address(execution_address)
+            try:
+                balance = await fetch_balance_of_address(execution_address)
+            except BalanceUnavailableError as error:
+                logger.warning(
+                    "Balance of %s is unavailable, skipping its VMs this sweep: %s", execution_address, error
+                )
+                inconclusive.update(str(info.vm_id) for info in vm_infos)
+                continue
 
             # Stop executions until the required balance is reached
             required_balance = await compute_required_balance([ItemHash(i.vm_id) for i in vm_infos])
@@ -457,7 +470,14 @@ async def check_payment(supervisor: Supervisor, registry: AgentVmRegistry):
             vm_infos = _youngest_last(vm_infos)
             if not vm_infos:
                 continue
-            balance = await fetch_credit_balance_of_address(execution_address)
+            try:
+                balance = await fetch_credit_balance_of_address(execution_address)
+            except BalanceUnavailableError as error:
+                logger.warning(
+                    "Credit balance of %s is unavailable, skipping its VMs this sweep: %s", execution_address, error
+                )
+                inconclusive.update(str(info.vm_id) for info in vm_infos)
+                continue
 
             # Stop executions until the required credits are reached
             required_credits = await compute_required_credit_balance([ItemHash(i.vm_id) for i in vm_infos])
@@ -528,7 +548,7 @@ async def check_payment(supervisor: Supervisor, registry: AgentVmRegistry):
                 short[ItemHash(last_info.vm_id)] = f"insufficient stream from {execution_address}"
 
     for info in infos:
-        if ItemHash(info.vm_id) not in short:
+        if ItemHash(info.vm_id) not in short and str(info.vm_id) not in inconclusive:
             _shortfall_strike_count.pop(str(info.vm_id), None)
     for vm_hash, finding in short.items():
         if _confirmed(_shortfall_strike_count, vm_hash, finding):

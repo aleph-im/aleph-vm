@@ -1,8 +1,10 @@
 import asyncio
 import logging
 from collections.abc import Iterable
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
+from http import HTTPStatus
 
+import aiohttp
 from aleph_message.models import ItemHash, PaymentType
 from eth_typing import HexAddress
 from eth_utils import from_wei
@@ -20,10 +22,21 @@ _balance_cache = AsyncTTLCache(ttl_seconds=settings.CACHE_TTL_ADDRESS_BALANCE)
 _price_cache = AsyncTTLCache(ttl_seconds=settings.CACHE_TTL_EXECUTION_PRICE)
 
 
+class BalanceUnavailableError(RuntimeError):
+    """The API did not return a trustworthy balance for an address.
+
+    Distinct from a balance of zero: a 404, a malformed response or a missing
+    field says nothing about the account's funds, so callers must not use it
+    as a payment shortfall.
+    """
+
+
 async def get_address_balance(address: str) -> dict:
     """Get the balance of the user from the PyAleph API.
 
-    Results are cached for CACHE_TTL_ADDRESS_BALANCE seconds.
+    Results are cached for CACHE_TTL_ADDRESS_BALANCE seconds. Any answer that
+    is not a JSON object is an error and is not cached: treating a 404 as an
+    empty account used to make the payment monitor stop paying VMs.
     """
     cache_key = address.lower()
     cached = _balance_cache.get(cache_key)
@@ -32,49 +45,71 @@ async def get_address_balance(address: str) -> dict:
 
     session = get_session()
     url = f"{settings.API_SERVER}/api/v0/addresses/{address}/balance"
-    resp = await session.get(url)
+    try:
+        resp = await session.get(url)
+    except (aiohttp.ClientError, asyncio.TimeoutError) as error:
+        msg = f"Could not reach {url} to read the balance of {address}: {error}"
+        raise BalanceUnavailableError(msg) from error
 
-    if resp.status == 404:
-        result: dict = {}
-    else:
+    if resp.status == HTTPStatus.NOT_FOUND:
+        msg = f"No balance returned for {address}: {url} answered 404"
+        raise BalanceUnavailableError(msg)
+    try:
         resp.raise_for_status()
+    except aiohttp.ClientError as error:
+        msg = f"Could not read the balance of {address} from {url}: {error}"
+        raise BalanceUnavailableError(msg) from error
+
+    try:
         result = await resp.json()
-        if not isinstance(result, dict):
-            msg = f"get_address_balance: Invalid response from {url}, should be dict"
-            raise Exception(msg)
+    except (aiohttp.ClientError, asyncio.TimeoutError, ValueError) as error:
+        msg = f"Invalid JSON balance response for {address} from {url}: {error}"
+        raise BalanceUnavailableError(msg) from error
+    if not isinstance(result, dict):
+        msg = f"Invalid balance response for {address} from {url}: expected an object, got {type(result).__name__}"
+        raise BalanceUnavailableError(msg)
 
     _balance_cache.set(cache_key, result)
     return result
 
 
-async def fetch_balance_of_address(address: str) -> Decimal:
-    """
-    Get the balance of the user from the PyAleph API.
-    """
+def _parse_balance_field(resp_data: dict, field: str, address: str) -> Decimal:
+    value = resp_data.get(field)
+    if value is None:
+        msg = f"Balance response for {address} has no {field!r} field (API Server: {settings.API_SERVER})"
+        raise BalanceUnavailableError(msg)
+    if isinstance(value, bool) or not isinstance(value, Decimal | int | float | str):
+        msg = f"Invalid {field} format for address {address}: {value!r} (API Server: {settings.API_SERVER})"
+        raise BalanceUnavailableError(msg)
+    try:
+        balance = Decimal(value)
+    except (InvalidOperation, TypeError, ValueError) as error:
+        msg = f"Invalid {field} value for address {address}: {value!r} (API Server: {settings.API_SERVER})"
+        raise BalanceUnavailableError(msg) from error
+    if not balance.is_finite():
+        msg = f"Non-finite {field} for address {address}: {value!r} (API Server: {settings.API_SERVER})"
+        raise BalanceUnavailableError(msg)
+    return balance
 
+
+async def fetch_balance_of_address(address: str) -> Decimal:
+    """Get the balance of the user from the PyAleph API.
+
+    Raises ``BalanceUnavailableError`` when the API cannot provide a valid
+    value; an unknown balance is never reported as zero.
+    """
     resp_data = await get_address_balance(address)
-    balance = resp_data.get("balance", 0)
-    if not isinstance(balance, Decimal | int | float | str | tuple):
-        logger.warning(
-            "Invalid balance format for address %s: %r. API Server : %s", address, balance, settings.API_SERVER
-        )
-        return Decimal(0)
-    return Decimal(balance)
+    return _parse_balance_field(resp_data, "balance", address)
 
 
 async def fetch_credit_balance_of_address(address: str) -> Decimal:
-    """
-    Get the credits of the user from the PyAleph API.
-    """
+    """Get the credits of the user from the PyAleph API.
 
+    Raises ``BalanceUnavailableError`` when the API cannot provide a valid
+    value; an unknown balance is never reported as zero.
+    """
     resp_data = await get_address_balance(address)
-    balance = resp_data.get("credit_balance", 0)
-    if not isinstance(balance, Decimal | int | float | str | tuple):
-        logger.warning(
-            "Invalid balance format for address %s: %r. API Server : %s", address, balance, settings.API_SERVER
-        )
-        return Decimal(0)
-    return Decimal(balance)
+    return _parse_balance_field(resp_data, "credit_balance", address)
 
 
 async def fetch_execution_price(

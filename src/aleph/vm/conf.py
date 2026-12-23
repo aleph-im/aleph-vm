@@ -306,15 +306,23 @@ class Settings(BaseSettings):
     )
 
     VOLUME_RETENTION: Literal["reap", "keep"] = Field(
-        default="reap",
+        default="keep",
         description="What happens to a VM's volumes when the VM is gone for good: "
-        "'reap' deletes them immediately, 'keep' retains them (within VOLUME_RETENTION_BUDGET, "
-        "oldest evicted first) so the same VM can be re-created with its data.",
+        "'keep' retains them (within VOLUME_RETENTION_BUDGET, oldest evicted first) so the same VM "
+        "can be re-created with its data; 'reap' also retains them for VOLUME_REAP_GRACE seconds, "
+        "then deletes them regardless of the budget.",
+    )
+    VOLUME_REAP_GRACE: int = Field(
+        default=72 * 3600,
+        ge=0,
+        description="Seconds a gone VM's volumes are kept under VOLUME_RETENTION='reap' before "
+        "the reconciler deletes them. Defaults to 72 hours so an unpaid or temporarily forgotten "
+        "VM is not wiped before it can be topped up or restored.",
     )
     VOLUME_RETENTION_BUDGET: str = Field(
         default="10%",
         description="Cap on retained (reclaimable) bytes per volume pool: a percentage of the pool "
-        "or an absolute size such as '50G'.",
+        "or an absolute size such as '50G'. Only applies to VOLUME_RETENTION='keep'.",
     )
     VOLUME_RECONCILE_INTERVAL: int = Field(default=3600, description="Seconds between storage reconciler passes.")
     VOLUME_CREATE_GUARD: int = Field(

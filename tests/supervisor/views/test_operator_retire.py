@@ -186,7 +186,7 @@ def _retained(owner: str | None):
 
 async def _erase_a_retained_vm(aiohttp_client, mocker, *, sender: str, marker):
     """Erase a VM the node only knows through its marker: no registry record,
-    no DB rows (the state a GONE under keep actually leaves)."""
+    no DB rows (the state a GONE actually leaves)."""
     settings.ENABLE_QEMU_SUPPORT = True
     settings.setup()
 
@@ -208,10 +208,10 @@ async def _erase_a_retained_vm(aiohttp_client, mocker, *, sender: str, marker):
 
 @pytest.mark.asyncio
 async def test_operator_erase_wipes_retained_data_for_its_owner(aiohttp_client, mocker):
-    """Under VOLUME_RETENTION=keep a GONE drops the registry record and the DB
-    rows and keeps the disks behind a .reclaimable marker. The marker's owner
-    is the only thing left to authorize against, and the owner must be able to
-    have their retained data wiped."""
+    """A GONE drops the registry record and the DB rows and keeps the disks
+    behind a .reclaimable marker. The marker's owner is the only thing left
+    to authorize against, and the owner must be able to have their retained
+    data wiped."""
     owner = "0x1234567890123456789012345678901234567890"
 
     response, retire, app, fake_sup, vm_hash = await _erase_a_retained_vm(
