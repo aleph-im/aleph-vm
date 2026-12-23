@@ -19,7 +19,6 @@ classes.
 from __future__ import annotations
 
 import asyncio
-import json
 import shutil
 from os.path import isfile
 from pathlib import Path
@@ -32,7 +31,12 @@ from aleph_message.models.execution.volume import PersistentVolume, VolumePersis
 from aleph.vm.conf import settings
 from aleph.vm.host_volumes import HostVolume, host_volumes_from_message
 from aleph.vm.program_config import Interface
-from aleph.vm.qcow2 import UnsafeDiskImageError, reject_external_references
+from aleph.vm.qcow2 import (
+    UnsafeDiskImageError,
+    image_format,
+    reject_external_references,
+    require_overlay_of,
+)
 from aleph.vm.storage import (
     get_code_path,
     get_data_path,
@@ -66,16 +70,7 @@ async def _make_writable_volume(
         msg = f"Refusing the parent image of {volume_name}: {error}"
         raise VmSetupError(msg) from error
 
-    # detect the image format
-    out_json = await run_in_subprocess([qemu_img_path, "info", str(parent_image_path), "--output=json"])
-    out = json.loads(out_json)
-    parent_format = out.get("format", None)
-    if parent_format is None:
-        msg = f"Failed to detect format for {volume}: {out_json}"
-        raise VmSetupError(msg)
-    if parent_format not in ("qcow2", "raw"):
-        msg = f"Format {parent_format} for {volume} unhandled by QEMU hypervisor"
-        raise VmSetupError(msg)
+    parent_format = image_format(parent_image_path)
 
     # Off the loop: placement reads every pool's free space and can call the
     # reclaimer's evictor (the agent's room_maker hook), which walks pools and
@@ -83,6 +78,11 @@ async def _make_writable_volume(
     dest_path = await asyncio.to_thread(volume_path_for, namespace, f"{volume_name}.qcow2", volume.size_mib)
     # Do not override if user asked for host persistence.
     if dest_path.exists() and volume.persistence == VolumePersistence.host:
+        try:
+            require_overlay_of(dest_path, parent_image_path)
+        except UnsafeDiskImageError as error:
+            msg = f"Refusing the existing disk of {volume_name}: {error}"
+            raise VmSetupError(msg) from error
         return dest_path
 
     size_in_bytes = int(volume.size_mib * 1024 * 1024)

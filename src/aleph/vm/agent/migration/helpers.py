@@ -11,6 +11,7 @@ import aiohttp
 
 from aleph.vm.qcow2 import (
     UnsafeDiskImageError,
+    image_format,
     read_qcow2_header,
     reject_external_references,
 )
@@ -92,39 +93,14 @@ async def rebase_overlay(overlay_path: Path, parent_path: Path, parent_format: s
 
 
 async def detect_parent_format(parent_path: Path) -> str:
-    """Detect the format of a parent image using qemu-img info."""
-    import json as _json
-
-    qemu_img = shutil.which("qemu-img")
-    if not qemu_img:
-        msg = "qemu-img not found in PATH"
-        raise RuntimeError(msg)
-
-    # The parent is the tenant's image: judged before qemu-img opens it.
+    """The format of a parent image, "qcow2" or "raw", read from its header."""
+    # The parent is the tenant's image: judged, and its format decided,
+    # without qemu-img opening it.
     try:
         reject_external_references(parent_path)
+        return image_format(parent_path)
     except UnsafeDiskImageError as error:
         raise RuntimeError(str(error)) from error
-
-    proc = await asyncio.create_subprocess_exec(
-        qemu_img,
-        "info",
-        str(parent_path),
-        "--output=json",
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.PIPE,
-    )
-    stdout, stderr = await proc.communicate()
-    if proc.returncode != 0:
-        msg = f"qemu-img info failed: {stderr.decode()}"
-        raise RuntimeError(msg)
-
-    info = _json.loads(stdout)
-    fmt = info.get("format")
-    if not fmt:
-        msg = f"Could not detect format for {parent_path}"
-        raise RuntimeError(msg)
-    return fmt
 
 
 async def download_disk_from_source(

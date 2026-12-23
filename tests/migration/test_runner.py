@@ -1120,7 +1120,9 @@ async def test_rebase_overlay_accepts_overlay_with_backing_file(tmp_path, monkey
     fake_qemu_img.chmod(0o755)
     monkeypatch.setattr(helpers.shutil, "which", lambda _name: str(fake_qemu_img))
     overlay = tmp_path / "rootfs.qcow2"
-    overlay.write_bytes(_qcow2_header(backing_offset=0x200, backing_size=11))
+    source_parent = b"/src/parent"
+    header = _qcow2_header(backing_offset=0x200, backing_size=len(source_parent))
+    overlay.write_bytes(header.ljust(0x200, b"\0") + source_parent)
     parent = tmp_path / "parent.qcow2"
 
     await helpers.rebase_overlay(overlay, parent, "raw")
@@ -1139,21 +1141,31 @@ async def test_rebase_overlay_accepts_overlay_with_backing_file(tmp_path, monkey
 
 
 @pytest.mark.asyncio
-async def test_detect_parent_format_refuses_parent_with_backing_file(tmp_path, monkeypatch):
+async def test_detect_parent_format_refuses_parent_with_backing_file(tmp_path):
     from aleph.vm.agent.migration import helpers
 
-    ran = tmp_path / "ran"
-    fake_qemu_img = tmp_path / "qemu-img"
-    fake_qemu_img.write_text(f"#!/bin/sh\ntouch {ran}\n")
-    fake_qemu_img.chmod(0o755)
-    monkeypatch.setattr(helpers.shutil, "which", lambda _name: str(fake_qemu_img))
     parent = tmp_path / "parent.qcow2"
-    parent.write_bytes(_qcow2_header(backing_offset=0x200, backing_size=11))
+    parent.write_bytes(_qcow2_header(backing_size=11))
 
     with pytest.raises(RuntimeError, match="backing file"):
         await helpers.detect_parent_format(parent)
 
-    assert not ran.exists()
+
+@pytest.mark.parametrize(
+    "content, expected",
+    [(_qcow2_header(), "qcow2"), (b"# Disk DescriptorFile\nversion=1\n", "raw")],
+    ids=["qcow2", "vmdk-descriptor"],
+)
+@pytest.mark.asyncio
+async def test_detect_parent_format_never_runs_qemu_img(tmp_path, monkeypatch, content, expected):
+    """qemu-img's probe would open the extents a VMDK descriptor names."""
+    from aleph.vm.agent.migration import helpers
+
+    monkeypatch.setattr(helpers.shutil, "which", lambda _name: pytest.fail("qemu-img looked up"))
+    parent = tmp_path / "parent.qcow2"
+    parent.write_bytes(content)
+
+    assert await helpers.detect_parent_format(parent) == expected
 
 
 @pytest.mark.asyncio

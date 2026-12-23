@@ -172,37 +172,42 @@ async def test_make_writable_volume_requires_qemu_img(monkeypatch):
         await downloader._make_writable_volume(Path("/parent.qcow2"), _persistent_volume(), "ns")
 
 
+def _overlay(backing_file: str, *, incompatible: int = 0) -> bytes:
+    name = backing_file.encode()
+    header = qcow2_header(backing_offset=0x200, backing_size=len(name), incompatible=incompatible)
+    return header.ljust(0x200, b"\0") + name
+
+
+@pytest.mark.parametrize(
+    "content, parent_format",
+    [(None, "qcow2"), (b"# Disk DescriptorFile\nversion=1\n", "raw"), (b"\0" * 512, "raw")],
+    ids=["qcow2", "vmdk-descriptor", "raw"],
+)
 @pytest.mark.asyncio
-async def test_make_writable_volume_unknown_format(monkeypatch, tmp_path):
-    monkeypatch.setattr(downloader.shutil, "which", lambda _: "/usr/bin/qemu-img")
-    monkeypatch.setattr(downloader, "run_in_subprocess", AsyncMock(return_value=json.dumps({})))
-    with pytest.raises(VmSetupError, match="Failed to detect format"):
-        await downloader._make_writable_volume(_parent_image(tmp_path), _persistent_volume(), "ns")
-
-
-@pytest.mark.asyncio
-async def test_make_writable_volume_unhandled_format(monkeypatch, tmp_path):
-    monkeypatch.setattr(downloader.shutil, "which", lambda _: "/usr/bin/qemu-img")
-    monkeypatch.setattr(downloader, "run_in_subprocess", AsyncMock(return_value=json.dumps({"format": "vmdk"})))
-    with pytest.raises(VmSetupError, match="unhandled by QEMU"):
-        await downloader._make_writable_volume(_parent_image(tmp_path), _persistent_volume(), "ns")
-
-
-@pytest.mark.asyncio
-async def test_make_writable_volume_creates_image(monkeypatch, tmp_path):
+async def test_make_writable_volume_creates_image(monkeypatch, tmp_path, content, parent_format):
+    """The parent's format comes from its magic: qemu-img never probes it,
+    so the only command is the create."""
     monkeypatch.setattr(downloader.shutil, "which", lambda _: "/usr/bin/qemu-img")
     monkeypatch.setattr(downloader.settings, "PERSISTENT_VOLUMES_DIR", tmp_path, raising=False)
-    run = AsyncMock(return_value=json.dumps({"format": "qcow2"}))
+    run = AsyncMock(return_value=b"")
     monkeypatch.setattr(downloader, "run_in_subprocess", run)
+    parent = _parent_image(tmp_path, content)
 
-    dest = await downloader._make_writable_volume(_parent_image(tmp_path), _persistent_volume(name="data"), "ns")
+    dest = await downloader._make_writable_volume(parent, _persistent_volume(name="data"), "ns")
 
     assert dest == tmp_path / "ns" / "data.qcow2"
     assert dest.parent.is_dir()
-    # second call is the create; verify the destination is one of its args
-    create_args = run.await_args_list[-1].args[0]
-    assert "create" in create_args
-    assert str(dest) in create_args
+    run.assert_awaited_once()
+    assert run.await_args_list[0].args[0][:7] == [
+        "/usr/bin/qemu-img",
+        "create",
+        "-f",
+        "qcow2",
+        "-F",
+        parent_format,
+        "-b",
+    ]
+    assert str(dest) in run.await_args_list[0].args[0]
 
 
 @pytest.mark.asyncio
@@ -212,20 +217,52 @@ async def test_make_writable_volume_keeps_host_persisted(monkeypatch, tmp_path):
 
     monkeypatch.setattr(downloader.shutil, "which", lambda _: "/usr/bin/qemu-img")
     monkeypatch.setattr(downloader.settings, "PERSISTENT_VOLUMES_DIR", tmp_path, raising=False)
-    run = AsyncMock(return_value=json.dumps({"format": "qcow2"}))
+    run = AsyncMock(return_value=b"")
     monkeypatch.setattr(downloader, "run_in_subprocess", run)
+    parent = _parent_image(tmp_path)
 
     existing = tmp_path / "ns" / "vol1.qcow2"
     existing.parent.mkdir(parents=True)
-    existing.write_bytes(b"keep me")
+    content = _overlay(str(parent))
+    existing.write_bytes(content)
 
     volume = _persistent_volume(name="vol1", persistence=VolumePersistence.host)
-    dest = await downloader._make_writable_volume(_parent_image(tmp_path), volume, "ns")
+    dest = await downloader._make_writable_volume(parent, volume, "ns")
 
     assert dest == existing
-    assert dest.read_bytes() == b"keep me"  # untouched
-    # only the info call ran, never the create
-    assert run.await_count == 1
+    assert dest.read_bytes() == content  # untouched
+    run.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        _overlay("/etc/shadow"),
+        _overlay("parent.qcow2", incompatible=EXTERNAL_DATA_FILE),
+        b"not-a-qcow2-image",
+    ],
+    ids=["other-backing-file", "external-data-file", "not-qcow2"],
+)
+@pytest.mark.asyncio
+async def test_make_writable_volume_refuses_an_existing_disk_it_would_not_create(monkeypatch, tmp_path, content):
+    """An existing overlay is reused only if it is backed by the parent of
+    this volume, or by nothing."""
+    from aleph_message.models.execution.volume import VolumePersistence
+
+    monkeypatch.setattr(downloader.shutil, "which", lambda _: "/usr/bin/qemu-img")
+    monkeypatch.setattr(downloader.settings, "PERSISTENT_VOLUMES_DIR", tmp_path, raising=False)
+    run = AsyncMock(return_value=b"")
+    monkeypatch.setattr(downloader, "run_in_subprocess", run)
+    existing = tmp_path / "ns" / "vol1.qcow2"
+    existing.parent.mkdir(parents=True)
+    existing.write_bytes(content)
+
+    volume = _persistent_volume(name="vol1", persistence=VolumePersistence.host)
+    with pytest.raises(VmSetupError, match="Refusing the existing disk"):
+        await downloader._make_writable_volume(_parent_image(tmp_path), volume, "ns")
+
+    run.assert_not_awaited()
+    assert existing.read_bytes() == content
 
 
 @pytest.mark.parametrize(
@@ -246,13 +283,14 @@ async def test_make_writable_volume_refuses_parent_with_external_references(monk
     monkeypatch.setattr(downloader.settings, "PERSISTENT_VOLUMES_DIR", tmp_path, raising=False)
     run = AsyncMock(return_value=json.dumps({"format": "qcow2"}))
     monkeypatch.setattr(downloader, "run_in_subprocess", run)
+    parent = _parent_image(tmp_path, content)
     existing = tmp_path / "ns" / "vol1.qcow2"
     existing.parent.mkdir(parents=True)
-    existing.write_bytes(b"overlay")
+    existing.write_bytes(_overlay(str(parent)))
 
     volume = _persistent_volume(name="vol1", persistence=VolumePersistence.host)
     with pytest.raises(VmSetupError, match="Refusing the parent image"):
-        await downloader._make_writable_volume(_parent_image(tmp_path, content), volume, "ns")
+        await downloader._make_writable_volume(parent, volume, "ns")
 
     run.assert_not_awaited()
 
