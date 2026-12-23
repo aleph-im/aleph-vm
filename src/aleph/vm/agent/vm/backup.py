@@ -40,7 +40,8 @@ from aleph.vm.backup.archive import (
     find_existing_backup,
     get_backup_directory,
     get_qemu_disk_virtual_size,
-    restore_rootfs,
+    install_staged_rootfs,
+    stage_rootfs_copy,
     verify_qemu_disk,
 )
 from aleph.vm.backup.types import (
@@ -400,12 +401,12 @@ class BackupManager:
             staging = backup_dir / f"{backup_id}.restore.qcow2"
             try:
                 await asyncio.to_thread(_extract_rootfs_member, tar_path, staging)
-                try:
-                    await verify_qemu_disk(staging)
-                except (subprocess.CalledProcessError, UnsafeDiskImageError) as exc:
-                    msg = f"Backup {backup_id} holds a corrupt rootfs image"
-                    raise InvalidRestoreImageError(msg) from exc
-                await self._swap_rootfs(vm_hash, staging, disks.rootfs)
+                await self._swap_rootfs(
+                    vm_hash,
+                    staging,
+                    disks.rootfs,
+                    invalid_message=f"Backup {backup_id} holds a corrupt rootfs image",
+                )
             finally:
                 staging.unlink(missing_ok=True)
 
@@ -418,32 +419,53 @@ class BackupManager:
         if not image.exists():
             msg = f"staged restore image {image} does not exist"
             raise FileNotFoundError(msg)
-        try:
-            await verify_qemu_disk(image)
-        except (subprocess.CalledProcessError, UnsafeDiskImageError) as exc:
-            msg = f"Restore image {image.name} is not a valid QCOW2 disk"
-            raise InvalidRestoreImageError(msg) from exc
-        if max_virtual_size_bytes:
-            new_size = await get_qemu_disk_virtual_size(image)
-            if new_size > max_virtual_size_bytes:
-                msg = (
-                    f"New rootfs virtual size ({new_size} bytes) exceeds the declared rootfs size "
-                    f"({max_virtual_size_bytes} bytes). Restore cannot increase disk size."
-                )
-                raise InvalidRestoreImageError(msg)
         async with self._lock(vm_hash):
-            await self._swap_rootfs(vm_hash, image, disks.rootfs)
+            await self._swap_rootfs(
+                vm_hash,
+                image,
+                disks.rootfs,
+                invalid_message=f"Restore image {image.name} is not a valid QCOW2 disk",
+                max_virtual_size_bytes=max_virtual_size_bytes,
+            )
 
-    async def _swap_rootfs(self, vm_hash: str, new_rootfs: Path, current_rootfs: Path) -> None:
-        """Stop the VM if it runs, swap the rootfs file, start it again. The
-        supervisor holds the VM's handles on the disk; only a stopped VM can
-        have its rootfs replaced under it."""
-        vm_id = VmId(vm_hash)
-        info = await self._supervisor.get_vm(vm_id)
-        if info.status is not VmStatus.STOPPED:
-            await self._supervisor.stop_vm(vm_id)
-        await restore_rootfs(new_rootfs, current_rootfs)
-        await self._supervisor.start_vm(vm_id)
+    async def _swap_rootfs(
+        self,
+        vm_hash: str,
+        new_rootfs: Path,
+        current_rootfs: Path,
+        *,
+        invalid_message: str,
+        max_virtual_size_bytes: int = 0,
+    ) -> None:
+        """Verify the image, stop the VM if it runs, swap the rootfs file,
+        start it again. The caller holds the VM's lock.
+
+        The supervisor holds the VM's handles on the disk; only a stopped VM
+        can have its rootfs replaced under it."""
+        # Verified on the copy that gets installed: new_rootfs can be
+        # rewritten by another request while this one runs.
+        staging = await stage_rootfs_copy(new_rootfs, current_rootfs)
+        try:
+            try:
+                await verify_qemu_disk(staging)
+            except (subprocess.CalledProcessError, UnsafeDiskImageError) as exc:
+                raise InvalidRestoreImageError(invalid_message) from exc
+            if max_virtual_size_bytes:
+                new_size = await get_qemu_disk_virtual_size(staging)
+                if new_size > max_virtual_size_bytes:
+                    msg = (
+                        f"New rootfs virtual size ({new_size} bytes) exceeds the declared rootfs size "
+                        f"({max_virtual_size_bytes} bytes). Restore cannot increase disk size."
+                    )
+                    raise InvalidRestoreImageError(msg)
+            vm_id = VmId(vm_hash)
+            info = await self._supervisor.get_vm(vm_id)
+            if info.status is not VmStatus.STOPPED:
+                await self._supervisor.stop_vm(vm_id)
+            await install_staged_rootfs(staging, current_rootfs)
+            await self._supervisor.start_vm(vm_id)
+        finally:
+            staging.unlink(missing_ok=True)
 
 
 async def _stream_file(tar_file: BinaryIO) -> AsyncIterator[bytes]:

@@ -4,6 +4,7 @@ import hmac
 import json
 import logging
 import time
+import uuid
 from contextlib import aclosing
 from datetime import datetime, timedelta, timezone
 from http import HTTPStatus
@@ -1101,18 +1102,22 @@ async def _stage_restore_upload(
         field = await reader.next()
     if field is None:
         raise web.HTTPBadRequest(body="Missing 'rootfs' field in multipart upload")
-    upload_path = staging_dir / f"restore-{vm_hash}.qcow2"
+    # One file per request: two uploads for the same VM must not share a path.
+    upload_path = staging_dir / f"restore-{vm_hash}-{uuid.uuid4().hex}.qcow2"
     bytes_written = 0
-    with open(upload_path, "wb") as f:
-        while True:
-            chunk = await field.read_chunk(65536)
-            if not chunk:
-                break
-            bytes_written += len(chunk)
-            if bytes_written > limit:
-                upload_path.unlink(missing_ok=True)
-                raise web.HTTPRequestEntityTooLarge(max_size=limit, actual_size=bytes_written)
-            f.write(chunk)
+    try:
+        with open(upload_path, "wb") as f:
+            while True:
+                chunk = await field.read_chunk(65536)
+                if not chunk:
+                    break
+                bytes_written += len(chunk)
+                if bytes_written > limit:
+                    raise web.HTTPRequestEntityTooLarge(max_size=limit, actual_size=bytes_written)
+                f.write(chunk)
+    except BaseException:
+        upload_path.unlink(missing_ok=True)
+        raise
     return upload_path
 
 
@@ -1148,6 +1153,7 @@ async def operate_restore(
     """
     vm_hash = get_itemhash_or_400(request.match_info)
     temp_file: Path | None = None
+    uploaded = False
     restore_succeeded = False
 
     with set_vm_for_logging(vm_hash=vm_hash):
@@ -1168,6 +1174,7 @@ async def operate_restore(
 
             content_type = request.content_type or ""
             if content_type.startswith("multipart/"):
+                uploaded = True
                 temp_file = await _stage_restore_upload(request, staging_dir, str(vm_hash), max_upload)
             else:
                 temp_file = await _stage_restore_volume_ref(request, staging_dir)
@@ -1198,7 +1205,7 @@ async def operate_restore(
             logger.exception("Failed to restore VM %s", vm_hash)
             raise web.HTTPInternalServerError(body="Restore failed") from None
         finally:
-            # Only delete the staged file after a successful restore. On
-            # failure, keep it so the user doesn't have to re-upload.
-            if restore_succeeded and temp_file and temp_file.exists():
+            # A downloaded volume is kept on failure, so a retry does not
+            # fetch it again. An upload has a name nothing can find again.
+            if (restore_succeeded or uploaded) and temp_file:
                 temp_file.unlink(missing_ok=True)

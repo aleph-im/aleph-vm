@@ -33,6 +33,7 @@ from aleph.vm.backup.types import (
     InvalidRestoreImageError,
 )
 from aleph.vm.conf import settings
+from aleph.vm.qcow2 import UnsafeDiskImageError
 from aleph.vm.storage_pools import MediaClass, StoragePool, reset_pools
 from aleph.vm.supervisor_interface.errors import VmNotFoundError
 from aleph.vm.supervisor_interface.types import VmId, VmStatus
@@ -655,6 +656,54 @@ async def test_restore_from_image_rejects_invalid_qcow2(pools, backup_dir, monke
 
     supervisor.stop_vm.assert_not_awaited()
     assert rootfs.read_bytes() == original
+
+
+@pytest.mark.asyncio
+async def test_restore_verifies_the_copy_it_installs(pools, backup_dir, monkeypatch, tmp_path):
+    """The staged path is shared with other requests: a second upload can
+    rewrite it after it was checked. What is checked is the private copy in
+    the VM's directory, and that copy is what gets installed."""
+    rootfs = _rootfs(pools)
+    manager = BackupManager(_supervisor())
+    staged = tmp_path / "staged-upload.qcow2"
+    staged.write_bytes(b"CHECKED-ROOTFS")
+    verified: list[Path] = []
+
+    async def verify_then_swap_the_upload(path):
+        verified.append(path)
+        assert path.read_bytes() == b"CHECKED-ROOTFS"
+        staged.write_bytes(b"SWAPPED-AFTER-THE-CHECK")
+
+    monkeypatch.setattr(backup_module, "verify_qemu_disk", verify_then_swap_the_upload)
+
+    await manager.restore_from_image(VM_HASH, staged)
+
+    assert [path.parent for path in verified] == [rootfs.parent]
+    assert verified[0] != staged
+    assert rootfs.read_bytes() == b"CHECKED-ROOTFS"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "error", [UnsafeDiskImageError("backing file"), subprocess.CalledProcessError(1, ["qemu-img"])]
+)
+async def test_a_refused_restore_image_is_a_client_error_and_leaves_no_copy(
+    pools, backup_dir, monkeypatch, tmp_path, error
+):
+    rootfs = _rootfs(pools)
+    supervisor = _supervisor()
+    manager = BackupManager(supervisor)
+    original = rootfs.read_bytes()
+    staged = tmp_path / "staged-upload.qcow2"
+    staged.write_bytes(b"REFUSED")
+    monkeypatch.setattr(backup_module, "verify_qemu_disk", AsyncMock(side_effect=error))
+
+    with pytest.raises(InvalidRestoreImageError):
+        await manager.restore_from_image(VM_HASH, staged)
+
+    supervisor.stop_vm.assert_not_awaited()
+    assert rootfs.read_bytes() == original
+    assert sorted(path.name for path in rootfs.parent.iterdir()) == [rootfs.name]
 
 
 @pytest.mark.asyncio

@@ -312,18 +312,24 @@ def backup_metadata(tar_path: Path) -> dict:
     return meta
 
 
-def _restore_rootfs_sync(new_rootfs: Path, current_rootfs: Path) -> Path:
-    """Synchronous rootfs replacement (run via to_thread).
+def _restore_staging_path(current_rootfs: Path) -> Path:
+    return current_rootfs.with_suffix(".restore-staging.qcow2")
 
-    Copies new image to a temp file first, then atomically renames it
-    over the current rootfs. The old rootfs is preserved as a backup.
-    """
-    timestamp = datetime.now(tz=timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-    old_backup = current_rootfs.with_suffix(f".pre-restore-{timestamp}.qcow2")
-    # Copy to a temp file in the same directory for atomic rename
-    staging = current_rootfs.with_suffix(".restore-staging.qcow2")
+
+def _stage_rootfs_copy_sync(new_rootfs: Path, current_rootfs: Path) -> Path:
+    staging = _restore_staging_path(current_rootfs)
     try:
         shutil.copy2(str(new_rootfs), str(staging))
+    except BaseException:
+        staging.unlink(missing_ok=True)
+        raise
+    return staging
+
+
+def _install_staged_rootfs_sync(staging: Path, current_rootfs: Path) -> Path:
+    timestamp = datetime.now(tz=timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    old_backup = current_rootfs.with_suffix(f".pre-restore-{timestamp}.qcow2")
+    try:
         # Preserve the old rootfs
         current_rootfs.rename(old_backup)
         # Atomic rename on the same filesystem
@@ -336,32 +342,37 @@ def _restore_rootfs_sync(new_rootfs: Path, current_rootfs: Path) -> Path:
         staging.unlink(missing_ok=True)
         raise
 
-    logger.info(
-        "Restored rootfs: %s -> %s (old saved as %s)",
-        new_rootfs.name,
-        current_rootfs,
-        old_backup,
-    )
+    logger.info("Restored rootfs %s (old saved as %s)", current_rootfs, old_backup)
     return old_backup
+
+
+async def stage_rootfs_copy(new_rootfs: Path, current_rootfs: Path) -> Path:
+    """Copy a restore image next to the rootfs it will replace.
+
+    The copy sits in the VM's own directory, which only the holder of the
+    VM's restore lock writes to: it is the file to verify, since the source
+    path can be rewritten by another request.
+    """
+    return await asyncio.to_thread(_stage_rootfs_copy_sync, new_rootfs, current_rootfs)
+
+
+async def install_staged_rootfs(staging: Path, current_rootfs: Path) -> Path:
+    """Rename a staged copy over the rootfs, keeping the old rootfs under a
+    timestamped ``.pre-restore-`` name. Returns that path."""
+    return await asyncio.to_thread(_install_staged_rootfs_sync, staging, current_rootfs)
 
 
 async def restore_rootfs(
     new_rootfs: Path,
     current_rootfs: Path,
 ) -> Path:
-    """Replace the current rootfs with a verified QCOW2 backup.
+    """Replace the current rootfs with ``new_rootfs``, unverified.
 
-    Creates a timestamped backup of the current rootfs before replacing
-    it, so the operation can be manually reversed if needed.
-
-    The replacement is atomic: the new image is copied to a staging file
-    first, then renamed into place.
-
-    Args:
-        new_rootfs: Path to the new QCOW2 file (already verified).
-        current_rootfs: Path to the current rootfs to replace.
+    ``stage_rootfs_copy`` then ``install_staged_rootfs``, for a caller with
+    nothing to check in between.
 
     Returns:
         Path to the old rootfs backup.
     """
-    return await asyncio.to_thread(_restore_rootfs_sync, new_rootfs, current_rootfs)
+    staging = await stage_rootfs_copy(new_rootfs, current_rootfs)
+    return await install_staged_rootfs(staging, current_rootfs)
