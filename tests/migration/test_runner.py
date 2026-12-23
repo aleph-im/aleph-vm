@@ -850,16 +850,17 @@ async def test_import_spec_build_reuses_staged_overlay(tmp_path, monkeypatch):
     # The runner already staged (downloaded + rebased) the overlay here.
     staged = tmp_path / namespace / "rootfs.qcow2"
     staged.parent.mkdir(parents=True, exist_ok=True)
-    staged.write_bytes(b"staged-overlay")
+    backing_file = str(parent_path).encode()
+    staged_overlay = (
+        _qcow2_header(backing_offset=0x200, backing_size=len(backing_file)).ljust(0x200, b"\0") + backing_file
+    )
+    staged.write_bytes(staged_overlay)
 
     create_calls = []
 
     async def fake_run_in_subprocess(cmd, *args, **kwargs):
-        if "create" in cmd:
-            create_calls.append(cmd)
-            return b""
-        # The format probe (`qemu-img info ... --output=json`).
-        return b'{"format": "qcow2"}'
+        create_calls.append(cmd)
+        return b""
 
     monkeypatch.setattr(
         "aleph.vm.agent.vm.downloader.run_in_subprocess",
@@ -878,8 +879,8 @@ async def test_import_spec_build_reuses_staged_overlay(tmp_path, monkeypatch):
     result = await resources.make_writable_volume(parent_path, rootfs_volume)
 
     assert result == staged
-    assert result.read_bytes() == b"staged-overlay"  # untouched
-    assert create_calls == []  # no qemu-img create: the staged overlay was adopted
+    assert result.read_bytes() == staged_overlay  # untouched
+    assert create_calls == []  # no qemu-img command: the staged overlay was adopted
 
 
 @pytest.mark.asyncio
