@@ -120,7 +120,9 @@ Admission counts retained (reclaimable) bytes as free:
 and `select_pool`, before refusing a placement, calls the room maker the
 agent installed at startup (`hooks.AgentHooks.room_maker`, wired to
 `reconciler.make_room`) so the retained directories on the target pool are
-evicted oldest-first until the create fits. A pool whose free space cannot
+evicted oldest-first until the create fits. Only markers the current policy
+may evict count: under `reap`, markers still inside `VOLUME_REAP_GRACE` are
+excluded from both `reclaimable_bytes()` and `make_room`. A pool whose free space cannot
 be read is left alone there too: free space is the whole measure of "does
 this create fit", so without it there is no telling a pool that already fits
 the create from one that never will. See "Reclamation" below: a
@@ -287,7 +289,7 @@ leaked.
 | Reason | Volumes | Registry, ports | Session, staging, backups |
 |--------|---------|-----------------|---------------------------|
 | `RECREATE` | untouched | kept | untouched |
-| `GONE` | `reap`: purged; `keep`: marked reclaimable | dropped | removed |
+| `GONE` | marked reclaimable; `keep`: budgeted, `reap`: deleted after grace | dropped | removed |
 | `ERASE` | purged, whatever the policy | dropped | removed |
 | `FAILED_CREATE` | purged, whatever the policy | dropped | removed |
 
@@ -295,27 +297,29 @@ leaked.
 recovery, idle program reap, reboot). `GONE` needs positive knowledge that
 it will not: a forgotten or removed message, a stopped payment, a scheduler
 deallocation, a completed migration hand-off. An API error or a timeout is
-not an answer and retires nothing. `ERASE` ignores `keep` on purpose:
-retention protects against administrative deletion, not against the owner's
-own request, and a `FAILED_CREATE` never ran, so it has nothing worth
-keeping. A create that fails on a VM whose volumes already existed retires
-`RECREATE` instead, since the create paths are also the re-create paths for
-a host-persistent VM.
+not an answer and retires nothing. `ERASE` ignores the retention policy on
+purpose: retention protects against administrative deletion, not against
+the owner's own request, and a `FAILED_CREATE` never ran, so it has nothing
+worth keeping. A create that fails on a VM whose volumes already existed
+retires `RECREATE` instead, since the create paths are also the re-create
+paths for a host-persistent VM.
 
 A payment shortfall is a stopped payment: when the held balance, the credit
 balance or the stream no longer covers the VMs it pays for, the payment
-monitor retires them `GONE`, so under the default `reap` their volumes are
-purged at once. This is a change from 1.x, which stopped such a VM but kept
-its record and disks for a later top-up, and then never reclaimed them. A
-node that wants to give a re-paying owner a grace period runs
-`VOLUME_RETENTION=keep`: the marker carries the owner, and a re-created VM
-adopts its retained directory untouched.
+monitor retires them `GONE`. The volumes are marked reclaimable rather than
+purged at once. The default `VOLUME_RETENTION=keep` retains them within
+`VOLUME_RETENTION_BUDGET`, and a re-created VM adopts its retained directory
+untouched. `VOLUME_RETENTION=reap` does not delete them immediately either:
+markers expire after `VOLUME_REAP_GRACE` (72 hours by default), so a
+top-up or a restore remains possible for three days. A balance that could
+not be read (HTTP 404, malformed response, missing field) is unknown, not
+zero, and never counts as a payment shortfall.
 
 ### The `.reclaimable` marker
 
-A namespace directory with no marker belongs to a live VM. Under
-`VOLUME_RETENTION=keep`, `GONE` drops the registry record and writes
-`{pool}/{vm_hash}/.reclaimable` in its place
+A namespace directory with no marker belongs to a live VM. At `GONE`, the
+registry record is dropped and `{pool}/{vm_hash}/.reclaimable` is written in
+its place under either retention policy
 (`src/aleph/vm/agent/vm/reclaimable.py`):
 
 ```json
@@ -342,9 +346,11 @@ offset; a timestamp that arrives without one (a marker restored or edited by
 hand) is read as UTC rather than as a naive datetime, since a naive one
 cannot be compared with the aware clock the rest of the agent uses and every
 subtraction against it raises, costing a whole listing or eviction pass for
-one marker. Under `reap` no marker is ever written: the purge is immediate.
-A create for the same hash adopts the directory (the marker is unlinked and
-the volumes are reused through the existing sticky placement in
+one marker. Under `reap`, a marker is not eligible for deletion until
+`reclaimable_since` is at least `VOLUME_REAP_GRACE` old: the timestamp makes
+the 72h grace survive restarts and applies equally to `gone` and `orphan`
+markers. A create for the same hash adopts the directory (the marker is
+unlinked and the volumes are reused through the existing sticky placement in
 `volume_path_for`), which is what `reconciler.creating()` does on entry.
 Adoption is undone when the create does not commit: leaving the guard by
 raising puts the adopted markers back as they were, so a re-create that
@@ -379,10 +385,11 @@ message. One pass does, in order:
    the device of a VM that is merely unlisted takes that VM's disk with it.
 1. Walk `{pool}/*/`. Each directory is live (the registry or the supervisor
    knows its hash), reclaimable (a marker is present) or an orphan
-   (neither). Orphans are purged under `reap` and marked `reason: orphan`
-   under `keep`. Liveness is asked again immediately before anything is
-   marked, purged or evicted, so a create that commits while the pass walks
-   is not mistaken for an orphan.
+   (neither). Orphans are marked `reason: orphan` under either policy; the
+   retention pass below then applies `keep`'s budget or `reap`'s grace
+   period. Liveness is asked again immediately before anything is marked or
+   evicted, so a create that commits while the pass walks is not mistaken
+   for an orphan.
 2. Delete `*.part` and `*.tmp` files older than the guard, in the four
    download caches and in the pools (the downloader streams volumes in
    place). Every write-then-rename in the agent uses one of the two suffixes,
@@ -394,15 +401,17 @@ message. One pass does, in order:
    mount-point directories are removed (with `rmdir`, never `rmtree`): `/mnt`
    is the operator's directory, and an unmounted agent mount point is empty
    by construction.
-4. Enforce the retention budget per pool: sum the markers' `size_bytes` and
-   evict oldest-first (by `reclaimable_since`) until under
-   `VOLUME_RETENTION_BUDGET`. Under `reap` everything marked is given back,
-   which is how a node switched from `keep` to `reap` drains. A pool whose
-   size cannot be read is skipped with a warning under `keep`: the budget is
-   a share of that size, so an unreadable pool would come out as zero bytes
-   allowed and evict everything it retains. Staying over budget until the
-   next pass costs a pass; guessing costs the data. `reap` needs no size and
-   still drains such a pool.
+4. Enforce the retention policy per pool: under `keep`, sum the markers'
+   `size_bytes` and evict oldest-first (by `reclaimable_since`) until under
+   `VOLUME_RETENTION_BUDGET`. Under `reap`, evict oldest-first every marker
+   whose `reclaimable_since` is at least `VOLUME_REAP_GRACE` old; fresher
+   markers are retained, and the budget is ignored. This is how a node
+   switched from `keep` to `reap` drains once its markers expire. A pool
+   whose size cannot be read is skipped with a warning under `keep`: the
+   budget is a share of that size, so an unreadable pool would come out as
+   zero bytes allowed and evict everything it retains. Staying over budget
+   until the next pass costs a pass; guessing costs the data. `reap` needs no
+   size and still evicts expired markers such a pool.
 5. Bring the four download caches under `CACHE_BUDGET` (see below). Skipped
    entirely, with an ERROR, when the supervisor could not be listed: what a
    cache holds for a live VM is read from that VM's message, so a live set
@@ -596,8 +605,9 @@ that nothing is live.
 
 | Setting | Default | What it does |
 |---------|---------|--------------|
-| `VOLUME_RETENTION` | `reap` | `reap` purges a `GONE` VM's volumes at once; `keep` retains them |
-| `VOLUME_RETENTION_BUDGET` | `10%` | Cap on reclaimable bytes per pool (percentage or absolute, e.g. `50G`) |
+| `VOLUME_RETENTION` | `keep` | `keep` retains reclaimable volumes within the budget; `reap` retains them for `VOLUME_REAP_GRACE` then deletes them |
+| `VOLUME_REAP_GRACE` | `259200` (72h) | Seconds a gone or orphan volume is retained under `reap` before deletion |
+| `VOLUME_RETENTION_BUDGET` | `10%` | Cap on reclaimable bytes per pool under `keep` (percentage or absolute, e.g. `50G`) |
 | `VOLUME_RECONCILE_INTERVAL` | `3600` | Seconds between periodic passes |
 | `VOLUME_CREATE_GUARD` | `600` | Seconds a young directory or `.part` file is assumed to be an in-flight create |
 | `CACHE_BUDGET` | `20%` | Cap on each download cache (runtime, code, data, message) |
@@ -606,7 +616,9 @@ that nothing is live.
 `keep` is not a promise of "forever": reclaimable disks are unpaid storage,
 and an attacker does not need to stop paying to create them (create, forget,
 repeat). It means "kept as long as the budget and live demand allow, oldest
-goes first", which is the only promise a node can honestly sell.
+goes first", which is the only promise a node can honestly sell. `reap` is a
+delayed cleanup, not an immediate wipe: a 72-hour grace keeps a VM's disks
+recoverable after a payment shortfall or a transient control-plane error.
 
 ### CLI
 
@@ -624,7 +636,8 @@ in its `--help` epilog) needs no running *agent process*:
   operator runs this command to find. The cache budget is a share of the
   filesystem holding the cache root, so it says `unknown` for the same
   reason. A budget under `VOLUME_RETENTION=reap` is a real zero and prints
-  as one.
+  as one; under `reap`, the reclaimable figure counts only markers past the
+  grace period, which are the ones the policy can now evict.
 - `storage list [--reclaimable]`: hash, pool, size, reason, age. The reason
   is the marker's for a reclaimable directory; an unmarked directory reads
   `live` when the registry knows its hash and `unmarked` otherwise (an
@@ -781,8 +794,8 @@ anything:
   truncated. Values already in the environment win, so a one-off
   override on the command line still works, and a `--env-file` that does
   not exist is an error rather than a silent fall back to the defaults: a
-  pass run with `VOLUME_RETENTION` at its `reap` default on a node
-  configured to keep would evict every retained directory.
+  pass run with a different `VOLUME_RETENTION` than the daemon (for example
+  `reap` on a node configured to keep) would delete retained directories.
 - **Logging.** Most of what a pass has to report it reports through the
   logger the reconciler, the purge and the marker already write to, so the
   CLI configures a stderr handler at `INFO` (`--loglevel`, or the agent
@@ -843,14 +856,15 @@ for when it is not.
 ### First start on an existing node
 
 The first pass on an upgraded node finds every directory leaked by the bugs
-this machinery fixes, as an orphan. Under `reap` that is a one-shot cleanup
-of potentially a lot of data, so the startup hook runs a dry pass first and
-logs what it is about to remove, once as a total and once per pool
-(count and bytes), before the real pass runs. An operator reading the log
-can then explain why free space jumped. Under `keep` those directories
-become reclaimable with `reason: orphan` and fall under the budget instead.
-The startup hook is registered after registry rehydration on purpose: a
-pass against an empty registry would call every running VM an orphan.
+this machinery fixes, as an orphan, and marks it `reason: orphan` under both
+policies. Markers already past `VOLUME_REAP_GRACE` are evicted by the same
+pass under `reap`; fresh markers wait out the grace period, and under `keep`
+they fall under the budget instead. The startup hook runs a dry pass first
+and logs what it is about to mark or evict, once as a total and once per
+pool (count and bytes), before the real pass runs, so an operator reading
+the log can explain any space that is freed. The startup hook is registered
+after registry rehydration on purpose: a pass against an empty registry
+would call every running VM an orphan.
 
 ## Key invariants
 

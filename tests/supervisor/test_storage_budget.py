@@ -28,7 +28,8 @@ def test_parse_budget_rejects_garbage(value):
 
 
 def test_settings_defaults():
-    assert settings.VOLUME_RETENTION == "reap"
+    assert settings.VOLUME_RETENTION == "keep"
+    assert settings.VOLUME_REAP_GRACE == 72 * 3600
     assert settings.VOLUME_RETENTION_BUDGET == "10%"
     assert settings.VOLUME_RECONCILE_INTERVAL == 3600
     assert settings.VOLUME_CREATE_GUARD == 600

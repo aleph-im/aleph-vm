@@ -29,6 +29,7 @@ from aleph.vm.agent.vm.reclaimable import (
     restore_markers,
     write_marker,
 )
+from aleph.vm.conf import settings
 from aleph.vm.storage import get_message
 
 NOW = datetime(2026, 8, 24, 12, 0, tzinfo=timezone.utc)
@@ -385,6 +386,20 @@ def test_iter_reclaimable_and_reclaimable_bytes(pools):  # noqa: F811
     assert set(found) == {VM_HASH, OTHER_HASH}
     assert reclaimable_bytes() == found[VM_HASH].size_bytes + found[OTHER_HASH].size_bytes
     assert reclaimable_bytes(pools["pool0"]) == found[VM_HASH].size_bytes
+
+
+def test_reclaimable_bytes_under_reap_counts_only_expired_markers(pools, monkeypatch):  # noqa: F811
+    """Young markers are retained by the grace period and cannot be evicted
+    yet, so admission must not count them as free space."""
+    monkeypatch.setattr(settings, "VOLUME_RETENTION", "reap")
+    now = datetime.now(tz=timezone.utc)
+    volume(pools["pool0"], VM_HASH, "rootfs.qcow2", size=4096)
+    volume(pools["pool0"], OTHER_HASH, "rootfs.qcow2", size=8192)
+    mark_reclaimable(VM_HASH, "gone", now=now - timedelta(hours=73))
+    mark_reclaimable(OTHER_HASH, "gone", now=now - timedelta(hours=1))
+
+    assert reclaimable_bytes() == 4096
+    assert reclaimable_bytes(pools["pool0"]) == 4096
 
 
 @pytest.mark.asyncio

@@ -39,6 +39,7 @@ from aleph.vm.agent.messages import try_get_message
 from aleph.vm.agent.metrics import get_execution_records
 from aleph.vm.agent.node_identity import NodeIdentity
 from aleph.vm.agent.payment import (
+    BalanceUnavailableError,
     InvalidAddressError,
     InvalidChainError,
     fetch_credit_balance_of_address,
@@ -975,7 +976,11 @@ async def notify_allocation(request: web.Request):
             logger.debug(f"Confidential instance {item_hash} not using PAYG")
         if have_gpu:
             logger.debug(f"GPU Instance {item_hash} not using PAYG")
-        user_balance = await payment.fetch_balance_of_address(message.sender)
+        try:
+            user_balance = await payment.fetch_balance_of_address(message.sender)
+        except BalanceUnavailableError as error:
+            logger.warning("Cannot verify the balance of %s: %s", message.sender, error)
+            return web.HTTPServiceUnavailable(reason="Balance service unavailable, cannot verify payment")
         hold_price = await payment.fetch_execution_price(item_hash, [PaymentType.hold], False)
         logger.debug(f"Address {message.sender} Balance: {user_balance}, Price: {hold_price}")
         if hold_price > user_balance:
@@ -1050,7 +1055,11 @@ async def notify_allocation(request: web.Request):
         if have_gpu:
             logger.debug(f"GPU Instance {item_hash} using Credits")
 
-        credit_balance = await fetch_credit_balance_of_address(message.content.address)
+        try:
+            credit_balance = await fetch_credit_balance_of_address(message.content.address)
+        except BalanceUnavailableError as error:
+            logger.warning("Cannot verify the credit balance of %s: %s", message.content.address, error)
+            return web.HTTPServiceUnavailable(reason="Balance service unavailable, cannot verify payment")
 
         credits_price_x_second = await fetch_execution_price(item_hash, [PaymentType.credit])
         required_credits = Decimal(credits_price_x_second) * Decimal(60) * Decimal(60)

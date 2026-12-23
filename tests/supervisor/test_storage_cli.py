@@ -317,18 +317,30 @@ def test_reclaim_refuses_when_the_purge_leaves_a_dm_held_directory(pools, regist
 def test_reconcile_dry_run_reports_without_changing(pools, registry, monkeypatch):  # noqa: F811
     monkeypatch.setattr(settings, "VOLUME_RETENTION", "reap")
     orphan = volume(pools["pool0"], VM_HASH, "rootfs.qcow2")
-    stamp = time.time() - 10_000
-    os.utime(orphan.parent, (stamp, stamp))
+    mark_reclaimable(VM_HASH, "orphan", now=datetime.now(tz=timezone.utc) - timedelta(hours=73))
 
     code, out, err = _run(["reconcile", "--dry-run"], registry)
 
-    assert code == 0 and "Dry run" in out and "purged=1" in out
+    assert code == 0 and "Dry run" in out and "evicted=1" in out
     assert orphan.exists()
 
     # The agent is down (the autouse fixture) and the supervisor is
     # reachable and lists nothing running, so a real pass may purge.
     code, out, err = _run(["reconcile"], registry)
     assert code == 0 and not orphan.exists()
+
+
+def test_reconcile_marks_an_unmarked_orphan_under_reap_instead_of_purging(pools, registry, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(settings, "VOLUME_RETENTION", "reap")
+    orphan = volume(pools["pool0"], VM_HASH, "rootfs.qcow2")
+    stamp = time.time() - 10_000
+    os.utime(orphan.parent, (stamp, stamp))
+
+    code, out, err = _run(["reconcile"], registry)
+
+    assert code == 0 and "marked=1" in out
+    assert orphan.exists()
+    assert (orphan.parent / ".reclaimable").is_file()
 
 
 @pytest.mark.parametrize("reach", [None, "unknown"])
@@ -355,7 +367,7 @@ def test_reconcile_refuses_a_real_pass_while_the_agent_may_be_running(pools, reg
     # The preview is still available, still sees the orphan, and says what
     # the running agent does to its reading.
     code, out, err = _run(["reconcile", "--dry-run"], registry)
-    assert code == 0 and "purged=1" in out
+    assert code == 0 and "marked=1" in out
     assert orphan.exists()
     assert "creating" in err
 
@@ -637,8 +649,7 @@ def test_a_refused_socket_is_reported_as_a_stopped_daemon(pools, registry, monke
 def test_reconcile_trust_registry_purges_when_supervisor_unreachable(pools, registry, monkeypatch):  # noqa: F811
     monkeypatch.setattr(settings, "VOLUME_RETENTION", "reap")
     orphan = volume(pools["pool0"], VM_HASH, "rootfs.qcow2")
-    stamp = time.time() - 10_000
-    os.utime(orphan.parent, (stamp, stamp))
+    mark_reclaimable(VM_HASH, "orphan", now=datetime.now(tz=timezone.utc) - timedelta(hours=73))
     monkeypatch.setattr(cli, "_open_supervisor", lambda: _fake_supervisor(fails=True))
 
     code, out, err = _run(["reconcile", "--trust-registry"], registry)
@@ -969,8 +980,7 @@ def test_reconcile_reports_its_purges_on_stderr(pools, monkeypatch, plumbing, ca
     lines went nowhere and an operator watching a purge saw nothing."""
     monkeypatch.setattr(settings, "VOLUME_RETENTION", "reap")
     orphan = volume(pools["pool0"], VM_HASH, "rootfs.qcow2")
-    stamp = time.time() - 10_000
-    os.utime(orphan.parent, (stamp, stamp))
+    mark_reclaimable(VM_HASH, "orphan", now=datetime.now(tz=timezone.utc) - timedelta(hours=73))
 
     code = cli.main(["reconcile"])
 

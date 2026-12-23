@@ -64,6 +64,7 @@ from aleph.vm.agent.vm.reclaimable import (
     adopt,
     clear_marker,
     directory_size_bytes,
+    eligible_for_eviction,
     mark_reclaimable,
     namespace_size_bytes,
     read_marker,
@@ -361,7 +362,7 @@ def reconcile_storage(
     _reconcile_namespaces(now, guard, report, dry_run=dry_run, is_live=is_live)
     _sweep_parts(now, guard, report, dry_run=dry_run)
     _sweep_side_dirs(live, now, guard, report, dry_run=dry_run, is_live=is_live)
-    _enforce_retention_budget(report, dry_run=dry_run, is_live=is_live)
+    _enforce_retention_budget(report, now=now, dry_run=dry_run, is_live=is_live)
     _enforce_cache_budget(registry, live, report, dry_run=dry_run, is_live=is_live, live_known=live_known)
     if not dry_run:
         report.backups_removed = sweep_expired_backups(now)
@@ -446,34 +447,18 @@ def _reconcile_namespace(
     if not dry_run and not has_namespace_dirs(namespace):
         logger.debug("Skipping %s: another pass got there first", namespace)
         return True
-    keep = settings.VOLUME_RETENTION == "keep"
-    # Measured before the last liveness check: this walks every pool the VM is
-    # on, and the answer that decides must be the one taken after it.
-    freed = 0 if keep else namespace_size_bytes(namespace)
     if is_live(namespace) or is_creating(namespace):
         # A create that claimed the directory between the live snapshot and
         # this walk. Asked again here because the pass runs in a worker thread
         # while creates land on the event loop.
         logger.info("Skipping %s: a VM claimed it while this pass was walking", namespace)
         return True
-    if keep:
-        if not dry_run:
-            mark_reclaimable(namespace, "orphan", now=now)
-        report.marked_orphans.append(namespace)
-        return True
-    if dry_run:
-        report.purged_orphans.append(namespace)
-        report.bytes_freed += freed
-        return True
-    purge_vm_storage(namespace)
-    if has_namespace_dirs(namespace):
-        # purge_vm_storage refuses a directory a device-mapper target
-        # still holds. Nothing was freed, so nothing may be reported
-        # as freed; the next pass tries again.
-        logger.warning("Purge of %s left directories behind; not counting them as reclaimed", namespace)
-        return True
-    report.purged_orphans.append(namespace)
-    report.bytes_freed += freed
+    # Orphans are retained as reclaimable even under reap: the retention pass
+    # deletes them once their grace period has elapsed. Marking records the
+    # timestamp the grace is measured from.
+    if not dry_run:
+        mark_reclaimable(namespace, "orphan", now=now)
+    report.marked_orphans.append(namespace)
     return True
 
 
@@ -633,8 +618,8 @@ def retention_budget(pool: StoragePool) -> int | None:
     """Bytes of retained data ``pool`` may hold, or ``None`` when its size
     cannot be read and the budget therefore cannot be worked out.
 
-    Reap needs no size at all: it retains nothing, so a node switched from
-    keep to reap gives back everything marked, whatever the pool reports.
+    Reap needs no size at all: its markers expire after VOLUME_REAP_GRACE, so
+    the caller never needs the pool's size to decide whether to delete them.
     """
     if settings.VOLUME_RETENTION == "reap":
         return 0
@@ -691,6 +676,7 @@ def _evict(
 def _enforce_retention_budget(
     report: ReconcileReport,
     *,
+    now: datetime,
     dry_run: bool,
     is_live: Callable[[str], bool] | None = None,
 ) -> None:
@@ -711,6 +697,10 @@ def _enforce_retention_budget(
             continue
         total = sum(marker.size_bytes for _, marker in entries)
         for directory, marker in entries:
+            if not eligible_for_eviction(marker, now=now):
+                # Entries are oldest first: every later marker is at least
+                # as young, so none of the rest may be evicted either.
+                break
             if not reap and total <= budget:
                 break
             if directory.name in report.evicted:
@@ -797,7 +787,8 @@ def make_room(pool: StoragePool, needed_bytes: int, *, live: Collection[str] | N
     A marker on a directory a live VM owns is a bug (``_is_orphan`` clears
     those on every pass), but this runs on its own, off the create path, so
     callers should pass ``live`` (see ``live_hashes``) or have reconciled
-    first; a hash in ``live`` is never evicted.
+    first; a hash in ``live`` is never evicted. Under ``reap``, markers still
+    inside VOLUME_REAP_GRACE are not eligible, however tight the disk is.
 
     Synchronous, and called from placement: its callers wrap it in
     ``asyncio.to_thread`` so the walk and the removals stay off the event
@@ -814,7 +805,12 @@ def make_room(pool: StoragePool, needed_bytes: int, *, live: Collection[str] | N
     free = usage.free
     if free >= needed_bytes:
         return 0
-    entries = reclaimable_entries(pool.path)
+    now = datetime.now(tz=timezone.utc)
+    entries = [
+        (directory, marker)
+        for directory, marker in reclaimable_entries(pool.path)
+        if eligible_for_eviction(marker, now=now)
+    ]
     reclaimable = sum(directory_size_bytes(directory) for directory, _marker in entries)
     if free + reclaimable < needed_bytes:
         logger.info(

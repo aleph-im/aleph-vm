@@ -1,13 +1,13 @@
 """The ``.reclaimable`` marker: a VM directory nobody owns any more.
 
 A ``{pool}/{vm_hash}/`` directory without a marker belongs to a live VM. When
-the registry record drops at GONE under VOLUME_RETENTION=keep, the marker
-records what the registry no longer will: that the directory is unowned (so
-the reconciler may evict it and does not mistake it for a crashed create),
-since when (eviction order), how big it is (budget), and which cache entries
-its volumes depend on (so the cache pass does not evict a parent image from
-under a retained disk). The filesystem is the source of truth: there is no
-ledger, and restoring is deleting the marker.
+the registry record drops at GONE, the marker records what the registry no
+longer will: that the directory is unowned (so the reconciler may evict it
+and does not mistake it for a crashed create), since when (eviction order,
+and the grace period under VOLUME_RETENTION=reap), how big it is (budget),
+and which cache entries its volumes depend on (so the cache pass does not
+evict a parent image from under a retained disk). The filesystem is the
+source of truth: there is no ledger, and restoring is deleting the marker.
 """
 
 from __future__ import annotations
@@ -19,13 +19,14 @@ import stat
 import time
 from collections.abc import Iterator, Mapping
 from dataclasses import asdict, dataclass, replace
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Literal, get_args
 
 from aleph_message.models import ExecutableContent
 
 from aleph.vm.agent.vm.purge import checked_namespace
+from aleph.vm.conf import settings
 from aleph.vm.storage import is_vm_namespace
 from aleph.vm.storage_pools import get_pools, iter_namespace_dirs
 
@@ -105,6 +106,20 @@ class ReclaimableMarker:
             owner=str(owner) if owner else None,
             version=version,
         )
+
+
+def eligible_for_eviction(marker: ReclaimableMarker, *, now: datetime | None = None) -> bool:
+    """Whether the retention policy may delete this marked directory now.
+
+    Under ``keep`` every marker is reclaimable (the budget decides order).
+    Under ``reap`` a marker is only reclaimable after VOLUME_REAP_GRACE has
+    elapsed since reclaimable_since: a payment shortfall must not wipe the
+    disks of a VM that can still be topped up or restored.
+    """
+    if settings.VOLUME_RETENTION != "reap":
+        return True
+    current = now or datetime.now(tz=timezone.utc)
+    return current - marker.reclaimable_since >= timedelta(seconds=settings.VOLUME_REAP_GRACE)
 
 
 def file_size_bytes(path: Path) -> int:
@@ -507,10 +522,11 @@ def reclaimable_bytes(pool_path: Path | None = None, *, repair: bool = True) -> 
     cached = _reclaimable_cache.get(pool_path)
     if cached is not None and cached[1] == fingerprint and now - cached[0] < _RECLAIMABLE_CACHE_TTL:
         return cached[2]
+    current = datetime.now(tz=timezone.utc)
     total = sum(
         marker.size_bytes
         for directory, marker in iter_reclaimable(repair=repair)
-        if pool_path is None or directory.parent == pool_path
+        if (pool_path is None or directory.parent == pool_path) and eligible_for_eviction(marker, now=current)
     )
     _reclaimable_cache[pool_path] = (now, fingerprint, total)
     return total

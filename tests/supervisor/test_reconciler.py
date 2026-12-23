@@ -387,15 +387,32 @@ async def test_the_last_of_two_overlapping_creates_restores_what_either_adopted(
     assert not is_creating(VM_HASH)
 
 
-def test_old_orphan_is_purged_under_reap(pools, registry, monkeypatch):  # noqa: F811
+def test_old_orphan_is_marked_under_reap(pools, registry, monkeypatch):  # noqa: F811
+    """Reap also retains an orphan for the 72h grace period instead of
+    deleting it as soon as the create guard expires."""
     monkeypatch.setattr(settings, "VOLUME_RETENTION", "reap")
     old = volume(pools["pool0"], VM_HASH, "rootfs.qcow2")
     _age(old.parent, 10_000)
 
     report = reconcile_storage(registry, now=NOW)
 
+    assert old.exists()
+    marker = read_marker(old.parent)
+    assert marker is not None and marker.reason == "orphan"
+    assert marker.reclaimable_since == NOW
+    assert report.marked_orphans == [VM_HASH]
+    assert report.purged_orphans == []
+
+
+def test_marked_orphan_older_than_reap_grace_is_purged(pools, registry, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(settings, "VOLUME_RETENTION", "reap")
+    old = volume(pools["pool0"], VM_HASH, "rootfs.qcow2")
+    mark_reclaimable(VM_HASH, "orphan", now=NOW - timedelta(hours=73))
+
+    report = reconcile_storage(registry, now=NOW)
+
     assert not old.parent.exists()
-    assert report.purged_orphans == [VM_HASH]
+    assert report.evicted == [VM_HASH]
 
 
 def test_old_orphan_is_marked_under_keep(pools, registry, monkeypatch):  # noqa: F811
@@ -456,12 +473,12 @@ def test_an_ipfs_cid_namespace_still_reconciles(pools, registry, monkeypatch):  
     monkeypatch.setattr(settings, "VOLUME_RETENTION", "reap")
     name = "QmXoypizjW3WknFiJnKLwHCnL72vedxjQkDDP1mXWo6uco"
     old = volume(pools["pool0"], name, "rootfs.qcow2")
-    _age(old.parent, 10_000)
+    mark_reclaimable(name, "orphan", now=NOW - timedelta(hours=73))
 
     report = reconcile_storage(registry, now=NOW)
 
     assert not old.parent.exists()
-    assert report.purged_orphans == [name]
+    assert report.evicted == [name]
 
 
 def test_dry_run_changes_nothing(pools, registry, monkeypatch):  # noqa: F811
@@ -472,7 +489,8 @@ def test_dry_run_changes_nothing(pools, registry, monkeypatch):  # noqa: F811
     report = reconcile_storage(registry, now=NOW, dry_run=True)
 
     assert old.exists()
-    assert report.purged_orphans == [VM_HASH]
+    assert report.marked_orphans == [VM_HASH]
+    assert report.purged_orphans == []
 
 
 def test_old_part_files_are_removed_young_ones_kept(pools, registry):  # noqa: F811
@@ -546,6 +564,7 @@ def test_a_hash_claimed_mid_pass_is_not_purged(pools, registry, monkeypatch):  #
     content = MagicMock(volumes=[], rootfs=None)
     for namespace in (VM_HASH, OTHER_HASH):
         _age(volume(pools["pool0"], namespace, "rootfs.qcow2").parent, 10_000)
+        mark_reclaimable(namespace, "orphan", now=NOW - timedelta(hours=73))
     real_purge = reconciler_module.purge_vm_storage
 
     def purge_and_commit_the_other(namespace):
@@ -560,8 +579,8 @@ def test_a_hash_claimed_mid_pass_is_not_purged(pools, registry, monkeypatch):  #
 
     report = reconcile_storage(registry, now=NOW, live=live, is_live=reconciler_module.registry_is_live(registry, live))
 
-    assert len(report.purged_orphans) == 1
-    survivor = OTHER_HASH if report.purged_orphans == [VM_HASH] else VM_HASH
+    assert len(report.evicted) == 1
+    survivor = OTHER_HASH if report.evicted == [VM_HASH] else VM_HASH
     assert (pools["pool0"] / survivor).is_dir()
 
 
@@ -666,14 +685,47 @@ def test_budget_evicts_oldest_first(pools, registry, monkeypatch):  # noqa: F811
     assert report.evicted == [VM_HASH]
 
 
-def test_switching_to_reap_evicts_everything_marked(pools, registry, monkeypatch):  # noqa: F811
+def test_switching_to_reap_evicts_expired_markers_and_keeps_recent_ones(pools, registry, monkeypatch):  # noqa: F811
     monkeypatch.setattr(settings, "VOLUME_RETENTION", "reap")
-    kept = volume(pools["pool0"], VM_HASH, "rootfs.qcow2")
-    mark_reclaimable(VM_HASH, "gone", now=NOW)
+    expired = volume(pools["pool0"], VM_HASH, "rootfs.qcow2")
+    recent = volume(pools["pool0"], OTHER_HASH, "rootfs.qcow2")
+    mark_reclaimable(VM_HASH, "gone", now=NOW - timedelta(hours=73))
+    mark_reclaimable(OTHER_HASH, "gone", now=NOW)
 
-    reconcile_storage(registry, now=NOW)
+    report = reconcile_storage(registry, now=NOW)
 
-    assert not kept.exists()
+    assert not expired.exists()
+    assert recent.exists()
+    assert report.evicted == [VM_HASH]
+
+
+def test_make_room_under_reap_evicts_only_markers_past_the_grace_period(pools, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(settings, "VOLUME_RETENTION", "reap")
+    now = datetime.now(tz=timezone.utc)
+    expired = volume(pools["pool0"], VM_HASH, "rootfs.qcow2", size=8192)
+    recent = volume(pools["pool0"], OTHER_HASH, "rootfs.qcow2", size=8192)
+    mark_reclaimable(VM_HASH, "gone", now=now - timedelta(hours=73))
+    mark_reclaimable(OTHER_HASH, "gone", now=now - timedelta(hours=1))
+    # A full pool that gets 8 KiB back for every evicted VM.
+    _fake_disk_usage(monkeypatch, lambda path: 8192 * sum(not (path / h).exists() for h in (VM_HASH, OTHER_HASH)))
+
+    freed = make_room(get_pools()[0], needed_bytes=8192)
+
+    assert freed == 8192
+    assert not expired.exists()
+    assert recent.exists()
+
+
+def test_make_room_under_reap_refuses_to_evict_recent_markers(pools, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(settings, "VOLUME_RETENTION", "reap")
+    retained = volume(pools["pool0"], VM_HASH, "rootfs.qcow2", size=8192)
+    mark_reclaimable(VM_HASH, "gone", now=datetime.now(tz=timezone.utc) - timedelta(hours=1))
+    _fake_disk_usage(monkeypatch, 0)
+
+    freed = make_room(get_pools()[0], needed_bytes=8192)
+
+    assert freed == 0
+    assert retained.exists()
 
 
 def test_a_pool_whose_size_cannot_be_read_keeps_what_it_retains(pools, registry, monkeypatch):  # noqa: F811
@@ -696,12 +748,12 @@ def test_a_pool_whose_size_cannot_be_read_keeps_what_it_retains(pools, registry,
     assert report.evicted == [OTHER_HASH]
 
 
-def test_reap_still_reclaims_on_a_pool_whose_size_cannot_be_read(pools, registry, monkeypatch):  # noqa: F811
-    """Reap retains nothing whatever the pool's size, so an unreadable pool
-    must not turn into one that holds on to its marked directories."""
+def test_reap_still_reclaims_expired_markers_on_a_pool_whose_size_cannot_be_read(pools, registry, monkeypatch):  # noqa: F811
+    """Reap's expiry needs no pool size, so an unreadable pool must not turn
+    into one that holds on to its expired marked directories."""
     monkeypatch.setattr(settings, "VOLUME_RETENTION", "reap")
     marked = volume(pools["pool0"], VM_HASH, "rootfs.qcow2")
-    mark_reclaimable(VM_HASH, "gone", now=NOW)
+    mark_reclaimable(VM_HASH, "gone", now=NOW - timedelta(hours=73))
     _fake_disk_usage(monkeypatch, 0, unreadable=(pools["pool0"],))
 
     reconcile_storage(registry, now=NOW)
@@ -895,15 +947,15 @@ async def test_a_refusing_startup_never_promises_a_purge(pools, registry, monkey
         await reconcile_at_startup(_app(registry, supervisor))
 
     assert "will purge 1 orphan" not in caplog.text
-    assert "would have purged 1" in caplog.text
+    assert "would have purged 0 orphan(s), marked 1" in caplog.text
     assert supervisor.list_vms.await_count == 1
     assert old.exists()
 
 
 @pytest.mark.asyncio
 async def test_startup_hook_logs_a_preview_then_reconciles(pools, registry, monkeypatch, caplog):  # noqa: F811
-    """The one-shot cleanup on an upgraded node is announced before it runs:
-    an operator reading the log must be able to explain why free space jumped."""
+    """What the first pass will do is announced before it runs, so an operator
+    reading the log can explain why a directory became reclaimable."""
     monkeypatch.setattr(settings, "VOLUME_RETENTION", "reap")
     old = volume(pools["pool0"], VM_HASH, "rootfs.qcow2")
     _age(old.parent, 10_000)
@@ -911,10 +963,11 @@ async def test_startup_hook_logs_a_preview_then_reconciles(pools, registry, monk
     with caplog.at_level("WARNING"):
         await reconcile_at_startup(_app(registry))
 
-    assert "will purge 1 orphan" in caplog.text
-    # A line per pool, so the operator sees which disk gives the space back.
+    assert "will purge 0 orphan(s), mark 1" in caplog.text
+    # A line per pool, so the operator sees which disk holds the directory.
     assert f"pool 0 ({pools['pool0']})" in caplog.text
-    assert not old.parent.exists()
+    assert old.exists()
+    assert read_marker(old.parent) is not None
 
 
 @pytest.mark.asyncio
@@ -1181,7 +1234,8 @@ async def test_the_rest_of_the_pass_still_runs_without_the_supervisor(pools, reg
 
     report = await reconcile_now(_app(registry, _supervisor(fails=True)))
 
-    assert report.purged_orphans == [VM_HASH]
+    assert report.marked_orphans == [VM_HASH]
+    assert old.exists()
 
 
 @pytest.mark.asyncio
@@ -1372,7 +1426,8 @@ async def test_a_failing_device_teardown_does_not_stop_the_pass(pools, registry,
 
     report = await reconcile_now(_app(registry, _supervisor()))
 
-    assert report.purged_orphans == [OTHER_HASH]
+    assert report.marked_orphans == [OTHER_HASH]
+    assert old.exists()
 
 
 def test_make_room_never_evicts_a_directory_a_create_is_using(pools, monkeypatch):  # noqa: F811

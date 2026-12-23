@@ -158,10 +158,12 @@ async def retire_vm(
     RECREATE stops after the quiesce (port mappings kept, storage untouched)
     and releases the capacity reservation of a non-persistent record, whose
     stopped VM no longer occupies its memory slot. Every other reason drops
-    the records and the side directories; GONE applies VOLUME_RETENTION to
-    the volumes, ERASE and FAILED_CREATE purge them regardless (retention
-    protects against administrative deletion, not against the owner's own
-    request, and a VM that never ran has nothing worth keeping).
+    the records and the side directories; GONE marks the volumes reclaimable
+    under either policy, with VOLUME_RETENTION deciding when they go (keep:
+    with VOLUME_RETENTION_BUDGET; reap: after VOLUME_REAP_GRACE). ERASE and
+    FAILED_CREATE purge them regardless (retention protects against
+    administrative deletion, not against the owner's own request, and a VM
+    that never ran has nothing worth keeping).
     """
     vm_id = VmId(str(vm_hash))
     # An export in flight holds the host's migration slot and is compressing
@@ -223,6 +225,8 @@ async def retire_vm(
     if reason is RetireReason.GONE and settings.VOLUME_RETENTION == "keep" and after_gone is not None:
         # This VM's volumes just became reclaimable: bring the pool back under
         # its retention budget now rather than at the next periodic pass.
+        # Under reap the fresh marker is still inside VOLUME_REAP_GRACE, so no
+        # pass can evict anything yet and the periodic pass handles expiry.
         # Best effort: the GONE call sites sweep in a loop (terminal messages,
         # unpaid VMs) with no local try, and this VM is already retired, so a
         # failing pass must not take the rest of the sweep down with it. The
@@ -234,7 +238,7 @@ async def retire_vm(
 
 
 def _release_storage(namespace: str, reason: RetireReason, record: AgentVmRecord | None) -> None:
-    if reason is RetireReason.GONE and settings.VOLUME_RETENTION == "keep":
+    if reason is RetireReason.GONE:
         depends_on = depends_on_from_content(record.message) if record is not None else ()
         # The record is about to be the last thing that knew who owns these
         # disks (this runs after registry.forget and delete_records_for_vm),

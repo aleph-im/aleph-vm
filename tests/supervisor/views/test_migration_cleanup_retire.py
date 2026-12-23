@@ -93,7 +93,7 @@ async def test_cleanup_success(aiohttp_client, mocker, mock_scheduler_auth, mock
     data = await response.json()
     assert data["status"] == "completed"
     # Cleanup retires the migrated-away source as GONE: the destination
-    # owns the data now, so under VOLUME_RETENTION=reap the disks go.
+    # owns the data now, and the retention policy decides when the disks go.
     retire.assert_awaited_once()
     args, kwargs = retire.await_args
     assert args[0] == mock_vm_hash

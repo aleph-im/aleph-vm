@@ -14,38 +14,42 @@ scheduler deallocated it, or a migration handed it over. A restart, a
 reboot, an amended message, an idle reap or a crash is not that, and leaves
 the volumes alone.
 
-For a VM that is gone for good, `VOLUME_RETENTION` decides:
+For a VM that is gone for good, `VOLUME_RETENTION` decides when its
+volumes are deleted. Under either policy the directory stays on disk with a
+`.reclaimable` marker recording when it became reclaimable, so the same VM
+can be re-created against its data:
 
-- `reap` (the default) deletes the volumes immediately.
-- `keep` leaves the directory on disk and writes a `.reclaimable` marker in
-  it, so the same VM can be re-created against its data. Retained
-  directories are unpaid storage, so they are capped per pool by
-  `VOLUME_RETENTION_BUDGET` and evicted oldest first once the cap is
-  reached. `keep` therefore means "kept as long as the budget and live
-  demand allow", not "kept forever".
+- `keep` (the default) retains directories as long as they fit
+  `VOLUME_RETENTION_BUDGET`, which is capped per pool and evicts oldest
+  first once the cap is reached. `keep` therefore means "kept as long as
+  the budget and live demand allow", not "kept forever".
+- `reap` retains a directory for `VOLUME_REAP_GRACE` (72 hours by default)
+  and then deletes it regardless of the budget. A node switched from `keep`
+  to `reap` drains expired markers, while fresh markers still get the grace
+  period.
 
-One behaviour changed from 1.x: a payment shortfall (the held balance, the
-credit balance or the stream no longer covering the VM) is a stopped
-payment, so the VM is gone for good and, under the default `reap`, its
-volumes are purged at once. 1.x kept the record and the disks for a later
-top-up and then never reclaimed them. A node that wants to offer a
-re-paying owner a grace period runs `VOLUME_RETENTION=keep`: the marker
-carries the owner address, and a re-created VM adopts its retained
-directory untouched.
+A payment shortfall (the held balance, the credit balance or the stream no
+longer covering the VM) is a stopped payment, so the VM is retired `GONE`.
+The marker carries the owner address, and a re-created VM adopts its
+retained directory untouched, whether the policy is `keep` or `reap`. A
+balance the API could not provide (HTTP 404, a malformed response or a
+missing field) is unknown rather than a shortfall and never retires a VM.
+Unlike 1.x, which kept the record and disks forever and never reclaimed
+them, the retention policy now guarantees they are eventually freed.
 
-The reconciler also removes what no VM owns at all: directories on a pool
-that belong to no VM (orphans left by older releases), interrupted downloads
-(`.part` and `.tmp` files older than the create guard), stale session and
-staging directories, empty `/mnt` mount points, and expired backups. It then
-brings each download cache (runtime, code, data, message) under
-`CACHE_BUDGET`.
+The reconciler also applies the policy to directories no VM owns at all
+(orphans left by older releases): under `keep` they enter the retention
+budget, under `reap` they are deleted after the grace period. It removes
+interrupted downloads (`.part` and `.tmp` files older than the create
+guard), stale session and staging directories, empty `/mnt` mount points,
+and expired backups. It then brings each download cache (runtime, code,
+data, message) under `CACHE_BUDGET`.
 
 Passes run at agent startup, every `VOLUME_RECONCILE_INTERVAL` (jittered
-across the fleet), after a VM is retired, and when a create needs room. The
-first pass on an upgraded node finds everything older releases leaked, so
-under `reap` it logs a dry preview of what it is about to remove, as a total
-and per pool, before removing it. That log is the explanation for a large
-jump in free space right after the upgrade.
+across the fleet), after a VM is retired under `keep`, and when a create
+needs room. The first pass on an upgraded node finds everything older
+releases leaked and logs a dry preview of what it is about to mark or
+evict, as a total and per pool, before doing it.
 
 ## Settings
 
@@ -54,8 +58,9 @@ prefix, for example `ALEPH_VM_VOLUME_RETENTION=keep`.
 
 | Setting | Default | What it does |
 |---------|---------|--------------|
-| `VOLUME_RETENTION` | `reap` | `reap` deletes a gone VM's volumes at once, `keep` retains them |
-| `VOLUME_RETENTION_BUDGET` | `10%` | Cap on retained bytes per volume pool: a percentage of the pool, or an absolute size such as `50G` |
+| `VOLUME_RETENTION` | `keep` | `keep` retains gone VM volumes within the budget, `reap` deletes them after the grace period |
+| `VOLUME_REAP_GRACE` | `259200` (72h) | Seconds a gone or orphan volume is retained under `reap` before deletion |
+| `VOLUME_RETENTION_BUDGET` | `10%` | Cap on retained bytes per volume pool under `keep`: a percentage of the pool, or an absolute size such as `50G` |
 | `VOLUME_RECONCILE_INTERVAL` | `3600` | Seconds between periodic reconciler passes |
 | `VOLUME_CREATE_GUARD` | `600` | Seconds a young directory or `.part` file counts as an in-flight create and is left alone |
 | `CACHE_BUDGET` | `20%` | Cap on each download cache (runtime, code, data, message): a percentage of the filesystem holding it, or an absolute size |
@@ -111,9 +116,10 @@ already exists, without which the registry cannot be read at all.
 The systemd units hand the daemon its configuration with
 `EnvironmentFile=/etc/aleph-vm/supervisor.env`; nothing hands it to an
 operator's shell. The command therefore loads that file itself before it
-reads any setting, so a pass on a node configured with
-`VOLUME_RETENTION=keep` is not run against the built-in `reap` default. The
-file it uses is `--env-file`, else `$ALEPH_VM_ENV_FILE`, else
+reads any setting, so a pass on a node configured with a different
+`VOLUME_RETENTION` (or grace period) than the built-in defaults is not run
+with the wrong policy. The file it uses is `--env-file`, else
+`$ALEPH_VM_ENV_FILE`, else
 `/etc/aleph-vm/supervisor.env`. Values already in the environment win, so a
 one-off override on the command line still works. A file the operator
 named, by `--env-file` or by `$ALEPH_VM_ENV_FILE`, that does not exist is an
