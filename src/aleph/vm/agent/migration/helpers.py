@@ -29,6 +29,9 @@ async def compress_disk(source_path: Path, dest_path: Path) -> None:
         qemu_img,
         "convert",
         "-c",
+        # Pinned: the exported disk is the node's own QCOW2 overlay.
+        "-f",
+        "qcow2",
         "-O",
         "qcow2",
         str(source_path),

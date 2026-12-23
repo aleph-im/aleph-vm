@@ -154,7 +154,7 @@ async def test_create_backup_success(mocker, tmp_path):
     assert cmd[1] == "convert"
     assert "-U" in cmd
     assert "-c" in cmd
-    assert "-f" not in cmd  # auto-detect source format
+    assert cmd[cmd.index("-f") + 1] == "qcow2"
     assert str(source) in cmd
     assert str(result) in cmd
 
@@ -315,9 +315,38 @@ async def test_get_qemu_disk_virtual_size(mocker, tmp_path):
         "/usr/bin/qemu-img",
         "info",
         "--force-share",
+        "-f",
+        "qcow2",
         "--output=json",
         str(disk),
     ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "name, expected",
+    [
+        ("rootfs.qcow2", "qcow2"),
+        ("data.ext4", "raw"),
+        ("data.btrfs", "raw"),
+        ("cafe_data", "raw"),  # a /dev/mapper device
+    ],
+)
+async def test_a_disk_is_opened_in_the_format_of_its_name(mocker, tmp_path, name, expected):
+    """A raw volume is guest-writable: its content must never pick the
+    format, or a QCOW2 header written by the guest would be followed."""
+    disk = tmp_path / name
+    disk.write_bytes(qcow2_header(backing_offset=0x200, backing_size=11))
+    mocker.patch("aleph.vm.backup.archive.shutil.which", return_value="/usr/bin/qemu-img")
+    mock_run = AsyncMock(return_value=b'{"virtual-size": 1}')
+    mocker.patch("aleph.vm.backup.archive.run_in_subprocess", mock_run)
+
+    await get_qemu_disk_virtual_size(disk)
+    await create_qemu_disk_backup("abc123", disk, tmp_path)
+
+    for call in mock_run.call_args_list:
+        cmd = call[0][0]
+        assert cmd[cmd.index("-f") + 1] == expected
 
 
 @pytest.mark.asyncio

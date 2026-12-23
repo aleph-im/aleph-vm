@@ -44,6 +44,16 @@ def _require_qemu_img() -> str:
     return path
 
 
+def disk_format(disk_path: Path) -> str:
+    """The format to open one of the node's own disks with.
+
+    From the name, which the node chose, never from the content, which the
+    guest writes: a raw volume can start with the header of any format, and
+    qemu-img would follow the files that header names.
+    """
+    return "qcow2" if disk_path.suffix == ".qcow2" else "raw"
+
+
 async def check_disk_space_for_multiple(
     disk_paths: list[Path],
     destination_dir: Path,
@@ -77,7 +87,7 @@ async def create_qemu_disk_backup(
     """Create a compressed QCOW2 backup of a VM disk.
 
     Uses ``qemu-img convert`` to produce a standalone copy with no
-    backing-file dependency.
+    backing-file dependency. The source is opened as ``disk_format`` says.
     """
     qemu_img = _require_qemu_img()
 
@@ -93,6 +103,8 @@ async def create_qemu_disk_backup(
             qemu_img,
             "convert",
             "-U",
+            "-f",
+            disk_format(source_disk_path),
             "-O",
             "qcow2",
             "-c",
@@ -119,9 +131,11 @@ async def verify_qemu_disk(disk_path: Path) -> None:
 
 
 async def get_qemu_disk_virtual_size(disk_path: Path) -> int:
-    """Return the virtual size in bytes of a QCOW2 disk image."""
+    """Return the virtual size in bytes of a disk the node named."""
     qemu_img = _require_qemu_img()
-    out = await run_in_subprocess([qemu_img, "info", "--force-share", "--output=json", str(disk_path)])
+    out = await run_in_subprocess(
+        [qemu_img, "info", "--force-share", "-f", disk_format(disk_path), "--output=json", str(disk_path)]
+    )
     info = json.loads(out)
     return info["virtual-size"]
 

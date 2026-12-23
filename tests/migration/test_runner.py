@@ -1154,3 +1154,18 @@ async def test_detect_parent_format_refuses_parent_with_backing_file(tmp_path, m
         await helpers.detect_parent_format(parent)
 
     assert not ran.exists()
+
+
+@pytest.mark.asyncio
+async def test_compress_disk_pins_the_source_format(tmp_path, monkeypatch):
+    from aleph.vm.agent.migration import helpers
+
+    args_file = tmp_path / "args"
+    fake_qemu_img = tmp_path / "qemu-img"
+    fake_qemu_img.write_text(f'#!/bin/sh\necho "$@" > {args_file}\n')
+    fake_qemu_img.chmod(0o755)
+    monkeypatch.setattr(helpers.shutil, "which", lambda _name: str(fake_qemu_img))
+
+    await helpers.compress_disk(tmp_path / "src.qcow2", tmp_path / "dst.qcow2")
+
+    assert args_file.read_text().split()[:6] == ["convert", "-c", "-f", "qcow2", "-O", "qcow2"]
