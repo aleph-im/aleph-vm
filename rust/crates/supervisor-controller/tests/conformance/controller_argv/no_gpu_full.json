@@ -57,7 +57,7 @@
     "-netdev",
     "tap,id=net0,ifname=vmtap5,script=no,downscript=no",
     "-drive",
-    "file=/var/lib/aleph/vm/cloud-init-testhash.img,media=cdrom,readonly=on,if=virtio",
+    "file=/var/lib/aleph/vm/cloud-init-testhash.img,format=raw,media=cdrom,readonly=on,if=virtio",
     "-device",
     "virtio-balloon-pci,free-page-reporting=on",
     "-drive",

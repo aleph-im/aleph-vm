@@ -54,7 +54,7 @@
     "-cpu",
     "host,host-phys-bits-limit=0x28",
     "-drive",
-    "file=/var/lib/aleph/vm/cloud-init-testhash.img,media=cdrom,readonly=on,if=virtio"
+    "file=/var/lib/aleph/vm/cloud-init-testhash.img,format=raw,media=cdrom,readonly=on,if=virtio"
   ],
   "sev_host_info": {
     "cbitpos": 51,

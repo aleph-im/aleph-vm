@@ -42,7 +42,7 @@
     "-boot",
     "order=c,reboot-timeout=1",
     "-drive",
-    "file=/var/lib/aleph/vm/cloud-init-testhash.img,media=cdrom,readonly=on,if=virtio",
+    "file=/var/lib/aleph/vm/cloud-init-testhash.img,format=raw,media=cdrom,readonly=on,if=virtio",
     "-device",
     "virtio-balloon-pci,free-page-reporting=on",
     "-machine",

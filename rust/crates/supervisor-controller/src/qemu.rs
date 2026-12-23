@@ -308,7 +308,7 @@ pub fn build_argv(config: &QemuConfig) -> Vec<String> {
     {
         args.push("-drive".into());
         args.push(format!(
-            "file={cloud_init_drive_path},media=cdrom,readonly=on,if=virtio"
+            "file={cloud_init_drive_path},format=raw,media=cdrom,readonly=on,if=virtio"
         ));
     }
 
@@ -477,7 +477,7 @@ pub fn build_confidential_argv(config: &QemuConfig, sev: SevHostInfo) -> Vec<Str
     {
         args.push("-drive".into());
         args.push(format!(
-            "file={cloud_init_drive_path},media=cdrom,readonly=on,if=virtio"
+            "file={cloud_init_drive_path},format=raw,media=cdrom,readonly=on,if=virtio"
         ));
     }
 

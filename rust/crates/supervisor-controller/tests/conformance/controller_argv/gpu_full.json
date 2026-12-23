@@ -61,7 +61,7 @@
     "-netdev",
     "tap,id=net0,ifname=vmtap6,script=no,downscript=no",
     "-drive",
-    "file=/var/lib/aleph/vm/cloud-init-testhash.img,media=cdrom,readonly=on,if=virtio",
+    "file=/var/lib/aleph/vm/cloud-init-testhash.img,format=raw,media=cdrom,readonly=on,if=virtio",
     "-drive",
     "file=/var/lib/aleph/vm/volumes/persistent/testhash/data.qcow2,format=raw,readonly=off,media=disk,if=virtio",
     "-cpu",
