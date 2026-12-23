@@ -4,18 +4,21 @@ from __future__ import annotations
 
 from fnmatch import fnmatch
 from pathlib import Path
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from aleph_message.models.execution.volume import PersistentVolume
 from reclaim_fixtures import OTHER_HASH, VM_HASH, pools, volume  # noqa: F401
 
 import aleph.vm.storage as storage_module
 from aleph.vm.agent.vm.retire import teardown_namespace_devices, teardown_vm_devices
 from aleph.vm.storage import (
     DEVICE_MAPPER_DIRECTORY,
+    create_devmapper,
     detach_loop_devices,
     remove_devmapper,
 )
+from aleph.vm.supervisor_interface.errors import VmSetupError
 
 real_glob = Path.glob
 
@@ -334,3 +337,26 @@ async def test_teardown_vm_devices_without_a_record_never_raises(live_mapper, ca
 
     assert live_mapper["commands"] == []
     assert "Device teardown" in caplog.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "volume_name",
+    [
+        "base",  # the name of this VM's own base device
+        "d" * 63,  # one byte over the device-mapper name limit once prefixed
+    ],
+)
+async def test_create_devmapper_refuses_a_name_before_building_anything(commands, mocker, volume_name):
+    """Such a name can only fail once the volume file exists and its loop
+    device is attached, which nothing detaches afterwards."""
+    base_path = mocker.patch.object(storage_module, "get_rootfs_base_path", new=AsyncMock())
+    persistent = MagicMock()
+    persistent.__class__ = PersistentVolume
+    persistent.name = volume_name
+
+    with pytest.raises(VmSetupError):
+        await create_devmapper(persistent, VM_HASH)
+
+    assert commands == []
+    base_path.assert_not_awaited()

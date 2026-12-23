@@ -37,7 +37,7 @@ from aleph_message.models.execution.volume import (
 from aleph.vm.conf import settings
 from aleph.vm.hooks import current_hooks
 from aleph.vm.storage_pools import find_existing_volume, volume_path_for
-from aleph.vm.supervisor_interface.errors import FileTooLargeError
+from aleph.vm.supervisor_interface.errors import FileTooLargeError, VmSetupError
 from aleph.vm.utils import fix_message_validation, run_in_subprocess
 from aleph.vm.utils.http import get_session
 
@@ -550,6 +550,11 @@ async def create_devmapper(
     """
     volume_name = volume.name if isinstance(volume, PersistentVolume) else "rootfs"
     mapped_volume_name = f"{namespace}_{volume_name}"
+    # Refused before anything is built: "base" is this VM's own base device,
+    # and dmsetup rejects a name over its limit once the loop is attached.
+    if volume_name == "base" or len(mapped_volume_name.encode()) > DEVICE_NAME_MAX_BYTES:
+        msg = f"Volume name {volume_name!r} cannot name a device-mapper device"
+        raise VmSetupError(msg)
     path_mapped_volume_name = Path(DEVICE_MAPPER_DIRECTORY) / mapped_volume_name
 
     # Check if rootfs volume is created
