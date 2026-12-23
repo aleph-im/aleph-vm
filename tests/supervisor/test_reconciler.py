@@ -112,7 +112,7 @@ def test_live_dirs_are_left_alone(pools, registry):  # noqa: F811
     report = reconcile_storage(registry, now=NOW)
 
     assert live.exists()
-    assert report.purged_orphans == [] and report.marked_orphans == []
+    assert report.marked_orphans == [] and report.evicted == []
 
 
 def test_young_orphan_is_inside_the_create_guard(pools, registry, monkeypatch):  # noqa: F811
@@ -140,24 +140,24 @@ def test_in_flight_create_is_never_an_orphan(pools, registry, monkeypatch):  # n
 def test_a_create_that_lands_mid_walk_keeps_its_directory(pools, registry, monkeypatch):  # noqa: F811
     """The pass runs in a worker thread while creates land on the event loop,
     so the liveness question has to be asked again immediately before the
-    purge and not only when the directory was judged an orphan: the walk
-    that measures it takes as long as the directories are big."""
+    directory is marked and not only when the directory was judged an
+    orphan."""
     monkeypatch.setattr(settings, "VOLUME_RETENTION", "reap")
     old = volume(pools["pool0"], VM_HASH, "rootfs.qcow2")
     _age(old.parent, 10_000)
-    measured = reconciler_module.namespace_size_bytes
+    real_has_dirs = reconciler_module.has_namespace_dirs
 
-    def measure_then_create(namespace: str) -> int:
-        size = measured(namespace)
+    def has_dirs_then_create(namespace: str) -> bool:
+        result = real_has_dirs(namespace)
         reconciler_module._creating[namespace] = reconciler_module._CreateState(creates=1)
-        return size
+        return result
 
-    monkeypatch.setattr(reconciler_module, "namespace_size_bytes", measure_then_create)
+    monkeypatch.setattr(reconciler_module, "has_namespace_dirs", has_dirs_then_create)
 
     report = reconcile_storage(registry, now=NOW)
 
     assert old.exists()
-    assert report.purged_orphans == []
+    assert report.marked_orphans == []
     reconciler_module._creating.clear()
 
 
@@ -401,7 +401,7 @@ def test_old_orphan_is_marked_under_reap(pools, registry, monkeypatch):  # noqa:
     assert marker is not None and marker.reason == "orphan"
     assert marker.reclaimable_since == NOW
     assert report.marked_orphans == [VM_HASH]
-    assert report.purged_orphans == []
+    assert report.evicted == []
 
 
 def test_marked_orphan_older_than_reap_grace_is_purged(pools, registry, monkeypatch):  # noqa: F811
@@ -465,7 +465,7 @@ def test_a_directory_an_operator_named_is_never_reaped(pools, registry, monkeypa
     report = reconcile_storage(registry, now=NOW)
 
     assert kept.exists()
-    assert report.purged_orphans == []
+    assert report.marked_orphans == [] and report.evicted == []
 
 
 def test_an_ipfs_cid_namespace_still_reconciles(pools, registry, monkeypatch):  # noqa: F811
@@ -490,7 +490,7 @@ def test_dry_run_changes_nothing(pools, registry, monkeypatch):  # noqa: F811
 
     assert old.exists()
     assert report.marked_orphans == [VM_HASH]
-    assert report.purged_orphans == []
+    assert report.evicted == []
 
 
 def test_old_part_files_are_removed_young_ones_kept(pools, registry):  # noqa: F811
@@ -607,7 +607,7 @@ def test_a_hash_entering_creating_mid_pass_is_not_purged(pools, registry, monkey
         reconciler_module._creating.pop(VM_HASH, None)
 
     assert disk.exists()
-    assert report.purged_orphans == []
+    assert report.marked_orphans == []
 
 
 def test_overlapping_creates_of_one_hash_stay_guarded_until_the_last_exits(pools):  # noqa: F811
@@ -885,7 +885,7 @@ async def test_a_vm_the_supervisor_runs_is_live_even_without_a_record(pools, reg
     report = await reconcile_now(_app(registry, _supervisor(VM_HASH)))
 
     assert running.exists()
-    assert report.purged_orphans == []
+    assert report.marked_orphans == []
 
 
 @pytest.mark.asyncio
@@ -936,8 +936,8 @@ async def test_startup_purges_nothing_when_the_registry_is_empty_but_vms_run(poo
 @pytest.mark.asyncio
 async def test_a_refusing_startup_never_promises_a_purge(pools, registry, monkeypatch, caplog):  # noqa: F811
     """The preview and the pass behind it share one live set and one refusal
-    decision, so the log cannot read "will purge N" above "purging nothing",
-    and the supervisor is asked once."""
+    decision, so the log cannot announce marks or evictions above a pass that
+    makes none, and the supervisor is asked once."""
     monkeypatch.setattr(settings, "VOLUME_RETENTION", "reap")
     old = volume(pools["pool0"], VM_HASH, "rootfs.qcow2")
     _age(old.parent, 10_000)
@@ -946,8 +946,8 @@ async def test_a_refusing_startup_never_promises_a_purge(pools, registry, monkey
     with caplog.at_level("WARNING"):
         await reconcile_at_startup(_app(registry, supervisor))
 
-    assert "will purge 1 orphan" not in caplog.text
-    assert "would have purged 0 orphan(s), marked 1" in caplog.text
+    assert "will mark" not in caplog.text
+    assert "would have marked 1 orphan(s), evicted 0" in caplog.text
     assert supervisor.list_vms.await_count == 1
     assert old.exists()
 
@@ -963,9 +963,12 @@ async def test_startup_hook_logs_a_preview_then_reconciles(pools, registry, monk
     with caplog.at_level("WARNING"):
         await reconcile_at_startup(_app(registry))
 
-    assert "will purge 0 orphan(s), mark 1" in caplog.text
-    # A line per pool, so the operator sees which disk holds the directory.
+    assert "will mark 1 orphan(s) reclaimable, evict 0" in caplog.text
+    # A line per pool, so the operator sees which disk holds the directory,
+    # and the wording says it is marked rather than already given back.
     assert f"pool 0 ({pools['pool0']})" in caplog.text
+    assert "marks 1 directory(ies) reclaimable" in caplog.text
+    assert "gives back" not in caplog.text
     assert old.exists()
     assert read_marker(old.parent) is not None
 
@@ -1010,7 +1013,7 @@ def test_a_create_in_flight_keeps_its_directory_and_its_part_files(pools, regist
         report = reconcile_storage(registry, now=NOW)
 
     assert staged.exists()
-    assert report.purged_orphans == [] and report.parts_removed == 0
+    assert report.marked_orphans == [] and report.parts_removed == 0
 
 
 def test_evicting_a_directory_that_already_vanished_counts_nothing(pools, monkeypatch):  # noqa: F811

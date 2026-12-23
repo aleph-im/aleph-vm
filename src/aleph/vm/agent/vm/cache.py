@@ -16,7 +16,9 @@ budget, this logs and stops, because that is a capacity problem admission
 should have refused, not something eviction can fix. An entry a
 ``.reclaimable`` marker names in ``depends_on`` is a parent image a retained
 overlay is built on: reclaiming the overlay comes first, and only then does
-its parent become evictable.
+its parent become evictable. Under ``reap`` only markers past
+``VOLUME_REAP_GRACE`` can be reclaimed; in-grace markers still pin their
+parent images.
 
 A parent image also has a shared read-only loop device and a
 ``/dev/mapper/<ref>`` device on top of it, built once by
@@ -48,6 +50,7 @@ from aleph.vm.agent.vm.purge import purge_vm_storage
 from aleph.vm.agent.vm.reclaimable import (
     MANIFEST_REF_KINDS,
     ReclaimableMarker,
+    eligible_for_eviction,
     file_size_bytes,
     iter_content_refs,
     namespace_size_bytes,
@@ -561,7 +564,8 @@ def evict_caches(
         markers = reclaimable_entries()
         _evict_unreferenced(state, entries, state.live_only | _marker_refs(markers))
         if state.over_budget and reclaim_retained:
-            _reclaim_pinning_dirs(state, entries, markers)
+            eligible = [(directory, marker) for directory, marker in markers if eligible_for_eviction(marker)]
+            _reclaim_pinning_dirs(state, entries, markers, eligible)
         if not state.over_budget:
             continue
         if reclaim_retained:
@@ -612,6 +616,7 @@ def _reclaim_pinning_dirs(
     state: _RootBudget,
     entries: list[CacheEntry],
     markers: list[tuple[Path, ReclaimableMarker]],
+    eligible: list[tuple[Path, ReclaimableMarker]],
 ) -> None:
     """Give back retained disks so their parent images become evictable.
 
@@ -619,10 +624,13 @@ def _reclaim_pinning_dirs(
     VM's entries were skipped above and stay skipped. The directories go
     oldest marker first, the same order the retention budget uses, and a
     parent image is evicted only once every retained VM that named it is gone.
+    Only ``eligible`` markers may be reclaimed: under VOLUME_RETENTION=reap
+    those still inside VOLUME_REAP_GRACE are skipped, while ``markers`` is
+    kept whole so they continue to pin the parent images they depend on.
     """
     pinned = _pinned_entries(state, entries)
     reclaimed: set[str] = set()
-    for directory, marker in markers:
+    for directory, marker in eligible:
         if not state.over_budget:
             return
         if not _reclaim_for_parents(state, directory, marker, pinned, reclaimed):

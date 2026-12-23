@@ -312,8 +312,11 @@ purged at once. The default `VOLUME_RETENTION=keep` retains them within
 untouched. `VOLUME_RETENTION=reap` does not delete them immediately either:
 markers expire after `VOLUME_REAP_GRACE` (72 hours by default), so a
 top-up or a restore remains possible for three days. A balance that could
-not be read (HTTP 404, malformed response, missing field) is unknown, not
-zero, and never counts as a payment shortfall.
+not be read (HTTP 404, malformed response, missing field, invalid value,
+timeout or network error) is unknown, not zero, and never counts as a payment
+shortfall. This fails open: a persistent balance-API outage or an address the
+API answers 404 for pauses non-payment retirement for those VMs indefinitely,
+a deliberate trade-off against retiring VMs that are still paid for.
 
 ### The `.reclaimable` marker
 

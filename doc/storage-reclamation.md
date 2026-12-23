@@ -32,10 +32,21 @@ A payment shortfall (the held balance, the credit balance or the stream no
 longer covering the VM) is a stopped payment, so the VM is retired `GONE`.
 The marker carries the owner address, and a re-created VM adopts its
 retained directory untouched, whether the policy is `keep` or `reap`. A
-balance the API could not provide (HTTP 404, a malformed response or a
-missing field) is unknown rather than a shortfall and never retires a VM.
-Unlike 1.x, which kept the record and disks forever and never reclaimed
-them, the retention policy now guarantees they are eventually freed.
+balance the API could not provide (HTTP 404, a malformed response, a missing
+field, an invalid value, a timeout or a network error) is unknown rather
+than a shortfall and never retires a VM. Unlike 1.x, which kept the record
+and disks forever and never reclaimed them, the retention policy now
+guarantees they are eventually freed.
+
+Unavailable balances therefore fail open: if the balance API stays
+unreachable, returns 404 for an address, or keeps answering with malformed
+data, payment enforcement pauses for the affected VMs and they keep running
+indefinitely. That trade-off is deliberate, because treating an unknown
+answer as zero can retire and eventually reap VMs that are still paid for.
+Nodes that rely on automatic non-payment retirement should monitor balance
+API availability and balances separately; a previously-working fleet that
+saw 404 as zero will stop retiring those addresses instead of stopping
+their VMs.
 
 The reconciler also applies the policy to directories no VM owns at all
 (orphans left by older releases): under `keep` they enter the retention

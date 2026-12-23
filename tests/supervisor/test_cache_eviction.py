@@ -5,7 +5,7 @@ import logging
 import os
 import shutil
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from unittest.mock import MagicMock
 
 import pytest
@@ -223,6 +223,57 @@ def test_reclaimable_dependents_go_before_their_parent(pools, monkeypatch):
     assert evicted == [parent]
     assert not retained.exists()
     assert parent_refs_of(evicted) == ["parent"]
+
+
+def test_reclaimable_dependents_are_not_purged_inside_the_reap_grace(pools, monkeypatch):
+    """The cache pass cannot bypass the reap grace: an in-grace marker still
+    pins its parent image and the retained volumes stay on disk."""
+    monkeypatch.setattr(settings, "VOLUME_RETENTION", "reap")
+    monkeypatch.setattr(settings, "CACHE_BUDGET", "1024")
+    registry = AgentVmRegistry()
+    parent = _entry(pools["runtime"], "parent", size=4096)
+    retained = volume(pools["pool0"], VM_HASH, "rootfs.qcow2")
+    mark_reclaimable(VM_HASH, "gone", ("parent",), now=datetime.now(tz=timezone.utc) - timedelta(hours=1))
+
+    evicted = evict_caches(registry)
+
+    assert evicted == []
+    assert parent.exists() and retained.exists()
+
+
+def test_reclaimable_dependents_past_the_reap_grace_are_still_reclaimed(pools, monkeypatch):
+    monkeypatch.setattr(settings, "VOLUME_RETENTION", "reap")
+    monkeypatch.setattr(settings, "CACHE_BUDGET", "1024")
+    registry = AgentVmRegistry()
+    parent = _entry(pools["runtime"], "parent", size=4096)
+    retained = volume(pools["pool0"], VM_HASH, "rootfs.qcow2")
+    mark_reclaimable(VM_HASH, "gone", ("parent",), now=datetime.now(tz=timezone.utc) - timedelta(hours=73))
+
+    evicted = evict_caches(registry)
+
+    assert evicted == [parent]
+    assert not retained.exists()
+
+
+def test_an_in_grace_dependent_still_pins_its_parent_after_a_sibling_is_reclaimed(pools, monkeypatch):
+    """Reclaiming one eligible dependent must not free a parent that another
+    dependent still needs inside the grace period."""
+    monkeypatch.setattr(settings, "VOLUME_RETENTION", "reap")
+    monkeypatch.setattr(settings, "CACHE_BUDGET", "1024")
+    registry = AgentVmRegistry()
+    parent = _entry(pools["runtime"], "parent", size=4096)
+    expired = volume(pools["pool0"], VM_HASH, "rootfs.qcow2")
+    recent = volume(pools["pool0"], OTHER_HASH, "rootfs.qcow2")
+    now = datetime.now(tz=timezone.utc)
+    mark_reclaimable(VM_HASH, "gone", ("parent",), now=now - timedelta(hours=73))
+    mark_reclaimable(OTHER_HASH, "gone", ("parent",), now=now - timedelta(hours=1))
+
+    evicted = evict_caches(registry)
+
+    assert evicted == []
+    assert parent.exists()
+    assert not expired.exists()
+    assert recent.exists()
 
 
 def test_a_parent_a_vm_that_is_live_again_needs_is_kept(pools, monkeypatch):

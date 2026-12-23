@@ -488,8 +488,10 @@ being purged at once. The default `VOLUME_RETENTION=keep` retains them
 within `VOLUME_RETENTION_BUDGET`; `VOLUME_RETENTION=reap` deletes them only
 after `VOLUME_REAP_GRACE` (72 hours by default). The marker carries the
 owner, and a re-created VM adopts its retained directory untouched. An
-unreadable balance (HTTP 404, malformed response, missing field) is unknown,
-not zero, and never counts as a payment shortfall.
+unreadable balance (HTTP 404, malformed response, missing field, timeout or
+network error) is unknown, not zero, and never counts as a payment
+shortfall; it fails open, so non-payment retirement pauses for those VMs
+while the balance API is unavailable.
 
 `ERASE` is answered whenever the node still holds something for the hash:
 a registry record, or a retained directory left by a `GONE`.

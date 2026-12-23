@@ -113,7 +113,6 @@ _creating: dict[str, _CreateState] = {}
 
 @dataclass
 class ReconcileReport:
-    purged_orphans: list[str] = field(default_factory=list)
     marked_orphans: list[str] = field(default_factory=list)
     evicted: list[str] = field(default_factory=list)
     cache_evicted: list[Path] = field(default_factory=list)
@@ -124,7 +123,7 @@ class ReconcileReport:
 
     def summary(self) -> str:
         return (
-            f"orphans purged={len(self.purged_orphans)} marked={len(self.marked_orphans)}, "
+            f"orphans marked={len(self.marked_orphans)}, "
             f"evicted={len(self.evicted)}, parts={self.parts_removed}, side dirs={self.side_dirs_removed}, "
             f"cache entries={len(self.cache_evicted)}, "
             f"backups={self.backups_removed}, freed={self.bytes_freed} bytes"
@@ -993,52 +992,57 @@ async def _pass(
 
 
 def _log_startup_preview(preview: ReconcileReport, *, refusal: str | None = None) -> None:
-    """Announce what the first pass is about to remove, per pool.
+    """Announce what the first pass is about to mark or evict, per pool.
 
-    On an upgraded node the first pass finds every directory leaked by the
-    bugs this work fixes, which under ``reap`` is a one-shot cleanup of
-    potentially a lot of data. The per-pool breakdown is
-    what lets an operator match the log against the disk whose free space
-    jumped.
+    On an upgraded node the first pass finds directories leaked by older
+    releases as orphans and marks them reclaimable. Under ``keep`` they then
+    fall under the retention budget; under ``reap`` only markers already past
+    VOLUME_REAP_GRACE are evicted in this pass, while newly marked ones wait
+    out the grace period. The per-pool breakdown shows which disk holds the
+    marked or evicted directories and how many bytes are involved.
 
     ``refusal`` turns the announcement into its opposite: the same figures,
-    said as what a trusted pass *would* have reclaimed, so the log never
-    reads "will purge N" immediately above "purging nothing".
+    said as what a trusted pass *would* have done, so the log never announces
+    marks or evictions immediately above a pass that makes none.
     """
-    namespaces = [*preview.purged_orphans, *preview.marked_orphans, *preview.evicted]
+    marked = preview.marked_orphans
+    evicted = preview.evicted
     if refusal is not None:
         logger.warning(
-            "Startup storage reconcile is running dry and will purge nothing: %s. A trusted pass would have "
-            "purged %d orphan(s), marked %d, evicted %d, about %d bytes (VOLUME_RETENTION=%s)",
+            "Startup storage reconcile is running dry and will touch no storage: %s. "
+            "A trusted pass would have marked %d orphan(s), evicted %d, freeing about %d bytes "
+            "(VOLUME_RETENTION=%s)",
             refusal,
-            len(preview.purged_orphans),
-            len(preview.marked_orphans),
-            len(preview.evicted),
+            len(marked),
+            len(evicted),
             preview.bytes_freed,
             settings.VOLUME_RETENTION,
         )
         return
-    if not namespaces:
+    if not marked and not evicted:
         return
     logger.warning(
-        "Startup storage reconcile will purge %d orphan(s), mark %d, evict %d, freeing about %d bytes "
+        "Startup storage reconcile will mark %d orphan(s) reclaimable, evict %d, freeing about %d bytes "
         "(VOLUME_RETENTION=%s)",
-        len(preview.purged_orphans),
-        len(preview.marked_orphans),
-        len(preview.evicted),
+        len(marked),
+        len(evicted),
         preview.bytes_freed,
         settings.VOLUME_RETENTION,
     )
     for pool in get_pools():
-        on_pool = [pool.path / namespace for namespace in namespaces if (pool.path / namespace).is_dir()]
-        if not on_pool:
+        marked_on_pool = [pool.path / namespace for namespace in marked if (pool.path / namespace).is_dir()]
+        evicted_on_pool = [pool.path / namespace for namespace in evicted if (pool.path / namespace).is_dir()]
+        if not marked_on_pool and not evicted_on_pool:
             continue
         logger.warning(
-            "Startup storage reconcile: pool %d (%s) gives back %d directory(ies), %d bytes",
+            "Startup storage reconcile: pool %d (%s) marks %d directory(ies) reclaimable (%d bytes), "
+            "evicts %d (%d bytes)",
             pool.index,
             pool.path,
-            len(on_pool),
-            sum(directory_size_bytes(directory) for directory in on_pool),
+            len(marked_on_pool),
+            sum(directory_size_bytes(directory) for directory in marked_on_pool),
+            len(evicted_on_pool),
+            sum(directory_size_bytes(directory) for directory in evicted_on_pool),
         )
 
 

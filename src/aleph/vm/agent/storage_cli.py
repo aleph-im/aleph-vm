@@ -779,7 +779,7 @@ def _reconcile(registry: AgentVmRegistry, out: TextIO, err: TextIO, *, dry_run: 
     report = reconcile_storage(registry, dry_run=effective_dry_run, live=live, live_known=answer.answered)
     prefix = "Dry run: " if effective_dry_run else "Reconciled: "
     out.write(prefix + report.summary() + "\n")
-    for name in report.purged_orphans + report.evicted:
+    for name in report.evicted:
         out.write(f"  {'would purge' if effective_dry_run else 'purged'} {name}\n")
     for name in report.marked_orphans:
         out.write(f"  {'would mark' if effective_dry_run else 'marked'} {name}\n")
