@@ -319,6 +319,27 @@ async def test_purging_reasons_tear_down_parent_backed_volume_devices(env, monke
 
 
 @pytest.mark.asyncio
+async def test_teardown_covers_the_sanitized_and_the_raw_device_name(env, monkeypatch, mocker):
+    """A device created before names were sanitized carries the raw name. A
+    raw name that is a path never named a device and is skipped."""
+    monkeypatch.setattr(settings, "VOLUME_RETENTION", "reap")
+    remove = mocker.patch.object(retire_module, "remove_devmapper", new_callable=AsyncMock)
+    record = env["registry"].get(ItemHash(VM_HASH))
+    _parent_backed_volumes(record)
+    record.message.volumes[0].name = "data.1"
+    record.message.volumes[1].name = "/mnt/data"
+    record.message.volumes[1].parent = MagicMock(ref="parent-ref")
+
+    await retire_vm(VM_HASH, RetireReason.GONE, supervisor=env["supervisor"], registry=env["registry"])
+
+    assert [call.args for call in remove.await_args_list] == [
+        (VM_HASH, "data_1"),
+        (VM_HASH, "data.1"),
+        (VM_HASH, "_mnt_data"),
+    ]
+
+
+@pytest.mark.asyncio
 async def test_recreate_leaves_devices_in_place(env, mocker):
     remove = mocker.patch.object(retire_module, "remove_devmapper", new_callable=AsyncMock)
 

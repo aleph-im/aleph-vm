@@ -16,7 +16,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import re
 from collections.abc import Collection
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
@@ -39,6 +38,7 @@ from aleph.vm.agent.vm.reclaimable import (
 from aleph.vm.agent.vm_registry import AgentVmRegistry
 from aleph.vm.conf import settings
 from aleph.vm.resources import GpuDevice, InsufficientResourcesError
+from aleph.vm.storage import sanitized_volume_name
 from aleph.vm.supervisor_interface.abc import Supervisor
 from aleph.vm.supervisor_interface.types import GpuSpec, PciAddress
 
@@ -128,9 +128,9 @@ class DeclaredVolume:
     unique: ``rootfs.qcow2`` and ``rootfs.ext4`` can sit side by side in one
     directory and belong to different volumes.
 
-    Both spellings of a name are listed because ``storage.get_volume_path``
-    sanitizes a name that is not already ``[\\w\\-]+`` while
-    ``downloader._make_writable_volume`` does not.
+    Both spellings of a name are listed: ``storage.sanitized_volume_name`` is
+    what a volume is created under, and a parent-backed volume created before
+    that function existed kept its raw name.
     """
 
     filenames: tuple[str, ...]
@@ -163,7 +163,7 @@ class HeldVolume:
 
 def _volume_stems(name: str) -> tuple[str, ...]:
     """The filename stems a declared volume's file can carry on disk."""
-    sanitized = name if re.match(r"^[\w\-]+$", name) else re.sub(r"[^\w\-]", "_", name)
+    sanitized = sanitized_volume_name(name)
     return (name,) if sanitized == name else (name, sanitized)
 
 

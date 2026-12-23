@@ -10,9 +10,13 @@ from aleph_message.models.execution.volume import PersistentVolume, VolumePersis
 
 from aleph.vm import storage
 from aleph.vm import storage_pools as storage_pools_module
-from aleph.vm.agent.vm import downloader
 from aleph.vm.conf import settings
-from aleph.vm.storage import checked_volume_name, create_volume_file, get_volume_path
+from aleph.vm.storage import (
+    create_volume_file,
+    get_volume_path,
+    sanitized_volume_name,
+    volume_file_stem,
+)
 from aleph.vm.storage_pools import (
     MediaClass,
     StoragePool,
@@ -60,56 +64,66 @@ def _volume(name, *, parent=None):
 
 def _escaping_names(victim_volume: Path) -> list[str]:
     absolute = str(victim_volume.with_suffix(""))
-    return [absolute, f"../{VICTIM_HASH}/data", "a/b", "..", ".", "", "x\0y"]
+    return [absolute, f"../{VICTIM_HASH}/data", "/mnt/data", "a/b", "..", ".", "x\0y"]
 
 
-@pytest.mark.parametrize("name", ["data", "data.1", "my data", "..data", "unamed_volume_0"])
-def test_single_component_names_are_kept(name):
-    assert checked_volume_name(_volume(name)) == name
+@pytest.mark.parametrize(
+    "name, stem",
+    [
+        ("data", "data"),
+        ("unamed_volume_0", "unamed_volume_0"),
+        ("my-data", "my-data"),
+        ("data.1", "data_1"),
+        ("my data", "my_data"),
+        ("/mnt/data", "_mnt_data"),
+        ("/var/lib/my-app.data", "_var_lib_my-app_data"),
+        ("../other/data", "___other_data"),
+        ("..", "__"),
+        (".", "_"),
+        ("a,b", "a_b"),
+        ("x\0y", "x_y"),
+    ],
+)
+def test_a_volume_name_becomes_a_single_path_component(name, stem):
+    assert volume_file_stem(_volume(name)) == stem
+
+
+@pytest.mark.parametrize("name", ["", None])
+def test_a_volume_without_a_name_is_refused(name):
+    with pytest.raises(VmSetupError, match="needs a name"):
+        volume_file_stem(_volume(name))
 
 
 def test_a_rootfs_volume_is_always_named_rootfs():
-    assert checked_volume_name(MagicMock()) == "rootfs"
+    assert volume_file_stem(MagicMock()) == "rootfs"
 
 
 @pytest.mark.asyncio
-async def test_get_volume_path_refuses_names_that_leave_the_namespace(pool, victim_volume, monkeypatch):
-    run = AsyncMock()
-    monkeypatch.setattr(storage, "run_in_subprocess", run)
+async def test_an_ext4_volume_stays_inside_the_namespace(pool, victim_volume, monkeypatch):
+    monkeypatch.setattr(storage, "create_ext4", AsyncMock())
     for name in _escaping_names(victim_volume):
-        with pytest.raises(VmSetupError, match="Invalid persistent volume name"):
-            await get_volume_path(_volume(name), VM_HASH)
-    run.assert_not_awaited()
-    assert not (pool / VM_HASH).exists()
+        path = await get_volume_path(_volume(name), VM_HASH)
+        assert path.parent == pool / VM_HASH
+        assert path.name == f"{sanitized_volume_name(name)}.ext4"
     assert victim_volume.read_bytes() == b"victim"
 
 
 @pytest.mark.asyncio
-async def test_parent_backed_volume_refuses_names_that_leave_the_namespace(pool, victim_volume, monkeypatch):
-    run = AsyncMock()
-    monkeypatch.setattr(storage, "run_in_subprocess", run)
-    get_parent = AsyncMock()
-    monkeypatch.setattr(storage, "get_rootfs_base_path", get_parent)
+async def test_a_parent_backed_volume_stays_inside_the_namespace(pool, victim_volume, monkeypatch):
+    monkeypatch.setattr(storage, "run_in_subprocess", AsyncMock())
+    monkeypatch.setattr(storage, "chown_to_jailman", AsyncMock())
     for name in _escaping_names(victim_volume):
-        volume = _volume(name, parent=MagicMock())
-        with pytest.raises(VmSetupError, match="Invalid persistent volume name"):
-            await get_volume_path(volume, VM_HASH)
-        with pytest.raises(VmSetupError, match="Invalid persistent volume name"):
-            await create_volume_file(volume, VM_HASH)
-    run.assert_not_awaited()
-    get_parent.assert_not_awaited()
-    assert not (pool / VM_HASH).exists()
+        path = await create_volume_file(_volume(name, parent=MagicMock()), VM_HASH)
+        assert path.parent == pool / VM_HASH
+        assert path.name == f"{sanitized_volume_name(name)}.btrfs"
 
 
 @pytest.mark.asyncio
-async def test_writable_overlay_refuses_names_that_leave_the_namespace(pool, victim_volume, monkeypatch, tmp_path):
-    monkeypatch.setattr(downloader.shutil, "which", lambda _: "/usr/bin/qemu-img")
-    run = AsyncMock()
-    monkeypatch.setattr(downloader, "run_in_subprocess", run)
-    for name in _escaping_names(victim_volume):
-        with pytest.raises(VmSetupError, match="Invalid persistent volume name"):
-            await downloader._make_writable_volume(tmp_path / "parent.qcow2", _volume(name), VM_HASH)
-    run.assert_not_awaited()
+async def test_a_parent_backed_device_is_named_after_the_sanitized_name(pool, monkeypatch):
+    """The device already exists, so create_devmapper returns its path."""
+    monkeypatch.setattr(Path, "is_block_device", lambda self: True)
+    device = await get_volume_path(_volume("/mnt/data.1", parent=MagicMock()), VM_HASH)
+    assert device == Path("/dev/mapper") / f"{VM_HASH}__mnt_data_1"
 
 
 def test_pool_lookup_refuses_filenames_that_leave_the_namespace(pool, victim_volume):

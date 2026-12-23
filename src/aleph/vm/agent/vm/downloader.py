@@ -33,11 +33,11 @@ from aleph.vm.conf import settings
 from aleph.vm.host_volumes import HostVolume, host_volumes_from_message
 from aleph.vm.program_config import Interface
 from aleph.vm.storage import (
-    checked_volume_name,
     get_code_path,
     get_data_path,
     get_rootfs_base_path,
     get_runtime_path,
+    volume_file_stem,
 )
 from aleph.vm.storage_pools import volume_path_for
 from aleph.vm.supervisor_interface.errors import ResourceDownloadError, VmSetupError
@@ -55,7 +55,7 @@ async def _make_writable_volume(
         msg = "qemu-img not found in PATH"
         raise VmSetupError(msg)
 
-    volume_name = checked_volume_name(volume)
+    volume_name = volume_file_stem(volume)
 
     # detect the image format
     out_json = await run_in_subprocess([qemu_img_path, "info", str(parent_image_path), "--output=json"])

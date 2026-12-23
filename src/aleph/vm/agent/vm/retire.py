@@ -43,8 +43,10 @@ from aleph.vm.conf import settings
 from aleph.vm.hooks import current_hooks
 from aleph.vm.storage import (
     DEVICE_MAPPER_DIRECTORY,
+    device_name_for,
     remove_base_device,
     remove_devmapper,
+    sanitized_volume_name,
 )
 from aleph.vm.supervisor_interface.abc import Supervisor
 from aleph.vm.supervisor_interface.errors import VmNotFoundError
@@ -138,10 +140,15 @@ async def teardown_vm_devices(namespace: str, record: AgentVmRecord | None) -> N
         # create_devmapper.
         if getattr(volume, "parent", None) is None or not getattr(volume, "name", None):
             continue
-        try:
-            await remove_devmapper(namespace, volume.name)
-        except Exception:
-            logger.exception("Device teardown of %s/%s failed", namespace, volume.name)
+        # The raw name too: a volume created before names were sanitized on
+        # this path has its device under it.
+        for name in dict.fromkeys((sanitized_volume_name(volume.name), volume.name)):
+            if device_name_for(namespace, name) is None:
+                continue
+            try:
+                await remove_devmapper(namespace, name)
+            except Exception:
+                logger.exception("Device teardown of %s/%s failed", namespace, name)
 
 
 async def retire_vm(
