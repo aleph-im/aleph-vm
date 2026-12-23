@@ -22,7 +22,7 @@ from collections.abc import AsyncIterable
 from dataclasses import dataclass, field
 from enum import Enum
 from shutil import make_archive
-from typing import Any, Literal, NewType, cast
+from typing import Any, NewType, cast
 
 import aiohttp
 import msgpack
@@ -31,6 +31,11 @@ logger.debug("Imports finished")
 
 __version__ = "2.0.0"
 ASGIApplication = NewType("ASGIApplication", Any)  # type: ignore
+
+# Give an application that is still running after the host's request timeout
+# this much extra time to be woken up and cancelled, rather than leaking a
+# task for the rest of the VM's lifetime.
+REQUEST_TIMEOUT_GRACE_SECONDS = 5.0
 
 
 class Encoding(str, Enum):
@@ -191,35 +196,182 @@ def setup_volumes(volumes: list[Volume]):
     subprocess.run(["mount"], check=False)
 
 
-async def wait_for_lifespan_event_completion(application: ASGIApplication, event: Literal["startup", "shutdown"]):
+class ASGIProtocolError(RuntimeError):
+    """The ASGI application sent a message the runtime cannot handle."""
+
+
+class LifespanError(RuntimeError):
+    """The ASGI application failed or did not complete its lifespan protocol."""
+
+
+class LifespanManager:
+    """Drive one ASGI application's lifespan protocol for the VM's lifetime.
+
+    The ASGI spec expects a single ``lifespan`` invocation per application:
+    the server sends ``lifespan.startup`` and waits for ``startup.complete``
+    or ``startup.failed``, then later sends ``lifespan.shutdown`` on the same
+    invocation. Calling the application repeatedly until startup completes
+    turns an app that answers the lifespan scope with HTTP messages into an
+    endless log and subprocess loop.
     """
-    Send the startup lifespan signal to the ASGI app.
-    Specification: https://asgi.readthedocs.io/en/latest/specs/lifespan.html
-    """
 
-    lifespan_completion = asyncio.Event()
+    STARTUP_TIMEOUT = 30
+    SHUTDOWN_TIMEOUT = 10
 
-    async def receive():
-        return {
-            "type": f"lifespan.{event}",
-        }
+    def __init__(self, application: ASGIApplication):
+        self.application = application
+        self._startup_sent = False
+        self._shutdown_sent = False
+        self._startup_done = asyncio.Event()
+        self._shutdown_requested = asyncio.Event()
+        self._shutdown_done = asyncio.Event()
+        self._startup_error: str | None = None
+        self._shutdown_error: str | None = None
+        self._protocol_error: str | None = None
+        self._task: asyncio.Task[None] | None = None
 
-    async def send(response: dict):
-        response_type = response.get("type")
-        if response_type == f"lifespan.{event}.complete":
-            lifespan_completion.set()
-            return
+    async def _receive(self) -> dict:
+        await asyncio.sleep(0)
+        if not self._startup_sent:
+            self._startup_sent = True
+            return {"type": "lifespan.startup"}
+        if not self._shutdown_sent:
+            await self._shutdown_requested.wait()
+            self._shutdown_sent = True
+        return {"type": "lifespan.shutdown"}
+
+    def _fail(self, message: str) -> None:
+        if self._protocol_error is None:
+            self._protocol_error = message
+            logger.warning(message)
+        if not self._startup_done.is_set():
+            self._startup_error = self._protocol_error
+            self._startup_done.set()
+        elif not self._shutdown_done.is_set():
+            self._shutdown_error = self._protocol_error
+            self._shutdown_done.set()
+
+    async def _send(self, message: dict) -> None:
+        await asyncio.sleep(0)
+        if self._protocol_error is not None:
+            raise LifespanError(self._protocol_error)
+        message_type = message.get("type") if isinstance(message, dict) else None
+        if message_type == "lifespan.startup.complete":
+            self._startup_done.set()
+        elif message_type == "lifespan.startup.failed":
+            self._startup_error = str(message.get("message") or "startup failed")
+            self._startup_done.set()
+        elif message_type == "lifespan.shutdown.complete":
+            self._shutdown_done.set()
+        elif message_type == "lifespan.shutdown.failed":
+            self._shutdown_error = str(message.get("message") or "shutdown failed")
+            self._shutdown_done.set()
         else:
-            logger.warning(f"Unexpected response to {event}: {response_type}")
+            self._fail(f"Unexpected response to lifespan: {message_type!r}")
+            raise LifespanError(self._protocol_error)
 
-    while not lifespan_completion.is_set():
-        await application(
-            scope={
-                "type": "lifespan",
-            },
-            receive=receive,
-            send=send,
+    async def _run(self) -> None:
+        await self.application(
+            scope={"type": "lifespan", "state": {}},
+            receive=self._receive,
+            send=self._send,
         )
+
+    async def _cancel(self) -> None:
+        task = self._task
+        if task is None:
+            return
+        if task.done():
+            if not task.cancelled():
+                task.exception()
+            return
+        task.cancel()
+        try:
+            await asyncio.wait_for(task, timeout=1)
+        except (asyncio.CancelledError, TimeoutError):
+            pass
+        except Exception:
+            logger.debug("ASGI lifespan task raised while being cancelled", exc_info=True)
+
+    async def _wait_for_event(self, event: asyncio.Event, timeout: float) -> bool:
+        if self._task is None:
+            return False
+        waiter = asyncio.create_task(event.wait())
+        try:
+            await asyncio.wait(
+                {self._task, waiter},
+                timeout=timeout,
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+        finally:
+            if not waiter.done():
+                waiter.cancel()
+                try:
+                    await waiter
+                except asyncio.CancelledError:
+                    pass
+        return event.is_set()
+
+    def _task_failure(self, stage: str) -> LifespanError:
+        assert self._task is not None
+        if self._task.cancelled():
+            return LifespanError(f"ASGI application was cancelled during {stage}")
+        exception = self._task.exception()
+        if exception is not None:
+            return LifespanError(f"ASGI application failed during {stage}: {exception!r}")
+        return LifespanError(f"ASGI application returned without sending lifespan.{stage}.complete")
+
+    async def startup(self, timeout: float | None = None) -> None:
+        timeout = self.STARTUP_TIMEOUT if timeout is None else timeout
+        self._task = asyncio.create_task(self._run(), name="asgi-lifespan")
+        completed = await self._wait_for_event(self._startup_done, timeout)
+        if not completed:
+            if self._task.done():
+                raise self._task_failure("startup")
+            await self._cancel()
+            raise LifespanError(f"ASGI application startup did not complete within {timeout}s")
+        if self._startup_error is not None:
+            await self._cancel()
+            raise LifespanError(f"ASGI application failed to start: {self._startup_error}")
+        if self._task.done():
+            if self._task.cancelled():
+                raise LifespanError("ASGI application was cancelled during startup")
+            exception = self._task.exception()
+            if exception is not None:
+                raise LifespanError(f"ASGI application failed during startup: {exception!r}") from exception
+
+    async def shutdown(self, timeout: float | None = None) -> None:
+        timeout = self.SHUTDOWN_TIMEOUT if timeout is None else timeout
+        if self._task is None:
+            return
+        if self._task.done():
+            if self._task.cancelled():
+                return
+            exception = self._task.exception()
+            if exception is not None:
+                raise LifespanError(f"ASGI application failed during its lifetime: {exception!r}") from exception
+            return
+        self._shutdown_requested.set()
+        completed = await self._wait_for_event(self._shutdown_done, timeout)
+        if not completed:
+            if self._task.done():
+                raise self._task_failure("shutdown")
+            await self._cancel()
+            raise LifespanError(f"ASGI application shutdown did not complete within {timeout}s")
+        if self._shutdown_error is not None:
+            await self._cancel()
+            raise LifespanError(f"ASGI application failed to stop: {self._shutdown_error}")
+        if not self._task.done():
+            try:
+                await asyncio.wait_for(asyncio.shield(self._task), timeout=1)
+            except TimeoutError:
+                await self._cancel()
+            except Exception as error:
+                raise LifespanError(f"ASGI application failed during shutdown: {error!r}") from error
+        elif not self._task.cancelled():
+            exception = self._task.exception()
+            if exception is not None:
+                raise LifespanError(f"ASGI application failed during shutdown: {exception!r}") from exception
 
 
 def _import_entrypoint(entrypoint: str):
@@ -258,14 +410,6 @@ async def setup_code_asgi(code: bytes, encoding: Encoding, entrypoint: str) -> A
         app = locals[entrypoint]
     else:
         raise ValueError(f"Unknown encoding '{encoding}'")
-    try:
-        await asyncio.wait_for(
-            wait_for_lifespan_event_completion(application=app, event="startup"),
-            timeout=30,
-        )
-    except TimeoutError:
-        logger.error("ASGI application startup did not complete within 30s")
-        raise
     return ASGIApplication(app)
 
 
@@ -313,35 +457,133 @@ async def setup_code(
         raise ValueError("Invalid interface. This should never happen.")
 
 
+MAX_ASGI_RESPONSE_MESSAGES = 10_000
+
+
 async def run_python_code_http(application: ASGIApplication, scope: dict) -> tuple[dict, dict, str, bytes | None]:
     logger.debug("Running code")
     # Execute in the same process, saves ~20ms than a subprocess
 
+    scope_type = scope.get("type")
+    if scope_type not in ("http", "aleph.message"):
+        raise ASGIProtocolError(f"Unsupported ASGI scope type: {scope_type!r}")
+
     # The body should not be part of the ASGI scope itself
     scope_body: bytes = scope.pop("body")
+    receive_type = "http.request" if scope_type == "http" else "aleph.message"
 
     async def receive():
-        type_ = "http.request" if scope["type"] in ("http", "websocket") else "aleph.message"
-        return {"type": type_, "body": scope_body, "more_body": False}
+        return {"type": receive_type, "body": scope_body, "more_body": False}
 
-    send_queue: asyncio.Queue = asyncio.Queue()
+    response_start: dict | None = None
+    response_body: dict | None = None
+    body_parts: list[bytes] = []
+    complete = asyncio.Event()
+    protocol_error: str | None = None
+    message_count = 0
 
-    async def send(dico):
-        await send_queue.put(dico)
+    async def send(message: dict) -> None:
+        nonlocal response_start, response_body, protocol_error, message_count
+        await asyncio.sleep(0)
+        if protocol_error is not None:
+            raise ASGIProtocolError(protocol_error)
 
-    # TODO: Better error handling
+        def fail(reason: str):
+            nonlocal protocol_error
+            protocol_error = reason
+            complete.set()
+            raise ASGIProtocolError(reason)
+
+        message_count += 1
+        if message_count > MAX_ASGI_RESPONSE_MESSAGES:
+            fail(f"ASGI application sent more than {MAX_ASGI_RESPONSE_MESSAGES} response messages")
+        if not isinstance(message, dict):
+            fail(f"ASGI response must be a mapping, got {type(message).__name__}")
+        message_type = message.get("type")
+        if scope_type == "http":
+            if complete.is_set():
+                fail(f"ASGI application sent {message_type!r} after completing its response")
+            if message_type == "http.response.start":
+                if response_start is not None:
+                    fail("ASGI application sent http.response.start twice")
+                response_start = message
+            elif message_type == "http.response.body":
+                if response_start is None:
+                    fail("ASGI application sent http.response.body before http.response.start")
+                chunk = message.get("body", b"")
+                if not isinstance(chunk, bytes):
+                    fail(f"ASGI response body must be bytes, got {type(chunk).__name__}")
+                body_parts.append(chunk)
+                if not message.get("more_body", False):
+                    response_body = {"type": "http.response.body", "body": b"".join(body_parts)}
+                    complete.set()
+            else:
+                fail(f"Unexpected ASGI response message for http scope: {message_type!r}")
+        else:
+            if response_body is not None:
+                fail("ASGI application sent more than one response message")
+            response_body = message
+            complete.set()
+
     logger.debug("Awaiting application...")
-    await application(scope, receive, send)
+    task = asyncio.create_task(application(scope, receive, send))
+    completion_waiter = asyncio.create_task(complete.wait())
+    try:
+        await asyncio.wait({task, completion_waiter}, return_when=asyncio.FIRST_COMPLETED)
+        if protocol_error is not None:
+            raise ASGIProtocolError(protocol_error)
+        if not complete.is_set():
+            if task.cancelled():
+                raise ASGIProtocolError("ASGI application was cancelled before sending a response")
+            exception = task.exception()
+            if exception is not None:
+                raise exception
+            expected = (
+                "http.response.start" if scope_type == "http" and response_start is None else "http.response.body"
+            )
+            raise ASGIProtocolError(f"ASGI application returned without sending {expected}")
+        # The response is complete. Give a well-behaved app a moment to return
+        # from its call, then stop it rather than letting it keep this handler
+        # alive indefinitely.
+        if not task.done():
+            try:
+                await asyncio.wait_for(asyncio.shield(task), timeout=1.0)
+            except TimeoutError:
+                pass
+            except Exception:
+                raise
+        if task.done():
+            if task.cancelled():
+                raise ASGIProtocolError("ASGI application was cancelled after sending its response")
+            exception = task.exception()
+            if exception is not None:
+                raise exception
+    finally:
+        if not completion_waiter.done():
+            completion_waiter.cancel()
+            try:
+                await completion_waiter
+            except asyncio.CancelledError:
+                pass
+        if not task.done():
+            task.cancel()
+            try:
+                await asyncio.wait_for(task, timeout=1)
+            except (asyncio.CancelledError, TimeoutError):
+                pass
+            except Exception:
+                logger.debug("ASGI application raised while being cancelled", exc_info=True)
 
     logger.debug("Waiting for headers")
     headers: dict
-    if scope["type"] == "http":
-        headers = await send_queue.get()
+    if scope_type == "http":
+        assert response_start is not None
+        headers = response_start
     else:
         headers = {}
 
     logger.debug("Waiting for body")
-    response_body: dict = await send_queue.get()
+    assert response_body is not None
 
     logger.debug("Waiting for buffer")
 
@@ -427,6 +669,7 @@ async def process_instruction(
     instruction: bytes,
     interface: Interface,
     application: ASGIApplication | subprocess.Popen,
+    lifespan_manager: LifespanManager | None = None,
 ) -> AsyncIterable[bytes]:
     if instruction == b"halt":
         logger.info("Received halt command")
@@ -436,14 +679,11 @@ async def process_instruction(
             application.terminate()
             logger.debug("Application terminated")
             # application.communicate()
-        else:
+        elif lifespan_manager is not None:
             try:
-                await asyncio.wait_for(
-                    wait_for_lifespan_event_completion(application=application, event="shutdown"),
-                    timeout=10,
-                )
-            except TimeoutError:
-                logger.error("ASGI application shutdown did not complete within 10s")
+                await lifespan_manager.shutdown()
+            except Exception as error:
+                logger.error(f"ASGI application shutdown failed: {error}")
         yield b"STOP\n"
         logger.debug("Supervisor informed of halt")
         raise ShutdownException
@@ -462,6 +702,7 @@ async def process_instruction(
         logger.debug("msgpack.loads )")
         payload = RunCodePayload(**msg_)
 
+        request_timeout = payload.scope.pop("aleph.timeout", None)
         output: str | None = None
         try:
             headers: dict
@@ -470,13 +711,17 @@ async def process_instruction(
 
             if interface == Interface.asgi:
                 application = cast(ASGIApplication, application)
-                headers, body, output, output_data = await run_python_code_http(
-                    application=application, scope=payload.scope
-                )
+                execution = run_python_code_http(application=application, scope=payload.scope)
             elif interface == Interface.executable:
-                headers, body, output, output_data = await run_executable_http(scope=payload.scope)
+                execution = run_executable_http(scope=payload.scope)
             else:
                 raise ValueError("Unknown interface. This should never happen")
+
+            if isinstance(request_timeout, (int, float)) and request_timeout > 0:
+                timeout = float(request_timeout) + REQUEST_TIMEOUT_GRACE_SECONDS
+                headers, body, output, output_data = await asyncio.wait_for(execution, timeout=timeout)
+            else:
+                headers, body, output, output_data = await execution
 
             result = {
                 "headers": headers,
@@ -562,10 +807,14 @@ async def main() -> None:
     config = receive_config(client)
     setup_system(config)
 
+    lifespan_manager: LifespanManager | None = None
     try:
         app: ASGIApplication | subprocess.Popen = await setup_code(
             config.code, config.encoding, config.entrypoint, config.interface
         )
+        if config.interface == Interface.asgi:
+            lifespan_manager = LifespanManager(cast(ASGIApplication, app))
+            await lifespan_manager.startup()
         client.send(msgpack.dumps({"success": True}))
     except Exception as error:
         client.send(
@@ -596,15 +845,27 @@ async def main() -> None:
             logger.debug(f"<<<\n\n{data_to_print}\n\n>>>")
 
         try:
-            async for result in process_instruction(instruction=data, interface=config.interface, application=app):
-                writer.write(result)
-                await writer.drain()
+            async for result in process_instruction(
+                instruction=data,
+                interface=config.interface,
+                application=app,
+                lifespan_manager=lifespan_manager,
+            ):
+                try:
+                    writer.write(result)
+                    await writer.drain()
+                except (BrokenPipeError, ConnectionResetError):
+                    logger.debug("Instruction client disconnected")
+                    return
 
                 logger.debug("Instruction processed")
         except ShutdownException:
             logger.info("Initiating shutdown")
-            writer.write(b"STOPZ\n")
-            await writer.drain()
+            try:
+                writer.write(b"STOPZ\n")
+                await writer.drain()
+            except (BrokenPipeError, ConnectionResetError):
+                logger.debug("Shutdown client disconnected")
             logger.debug("Shutdown confirmed to supervisor")
             server_reference.server.close()
             logger.debug("Supervisor socket server closed")
