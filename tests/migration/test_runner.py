@@ -850,7 +850,8 @@ async def test_import_spec_build_reuses_staged_overlay(tmp_path, monkeypatch):
     # The runner already staged (downloaded + rebased) the overlay here.
     staged = tmp_path / namespace / "rootfs.qcow2"
     staged.parent.mkdir(parents=True, exist_ok=True)
-    staged.write_bytes(b"staged-overlay")
+    staged_header = _qcow2_header()
+    staged.write_bytes(staged_header)
 
     create_calls = []
 
@@ -878,7 +879,7 @@ async def test_import_spec_build_reuses_staged_overlay(tmp_path, monkeypatch):
     result = await resources.make_writable_volume(parent_path, rootfs_volume)
 
     assert result == staged
-    assert result.read_bytes() == b"staged-overlay"  # untouched
+    assert result.read_bytes() == staged_header  # untouched
     assert create_calls == []  # no qemu-img create: the staged overlay was adopted
 
 

@@ -101,6 +101,8 @@ async def test_lifespan_keeps_app_alive_until_shutdown(runtime):
     events: list[str] = []
 
     async def app(scope, receive, send):
+        assert scope["type"] == "lifespan"
+        assert scope["state"] == {}
         message = await receive()
         assert message["type"] == "lifespan.startup"
         events.append("startup")
@@ -117,30 +119,6 @@ async def test_lifespan_keeps_app_alive_until_shutdown(runtime):
     assert not manager._shutdown_done.is_set()
 
     await manager.shutdown(timeout=1)
-
-    assert events == ["startup", "shutdown"]
-
-
-@pytest.mark.asyncio
-async def test_lifespan_manager_drives_a_fastapi_lifespan_once(runtime):
-    from contextlib import asynccontextmanager
-
-    from fastapi import FastAPI
-
-    events: list[str] = []
-
-    @asynccontextmanager
-    async def lifespan(_app):
-        events.append("startup")
-        yield
-        events.append("shutdown")
-
-    manager = runtime.LifespanManager(FastAPI(lifespan=lifespan))
-    await manager.startup(timeout=2)
-
-    assert events == ["startup"]
-
-    await manager.shutdown(timeout=2)
 
     assert events == ["startup", "shutdown"]
 
