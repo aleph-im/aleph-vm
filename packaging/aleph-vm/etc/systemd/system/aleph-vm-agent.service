@@ -19,5 +19,9 @@ TimeoutStopSec=30s
 # default 1024 is exhausted by a few hundred requests per process.
 LimitNOFILE=524288
 
+# Bound request/access-log spam from a broken or hostile client.
+LogRateLimitIntervalSec=30s
+LogRateLimitBurst=2000
+
 [Install]
 WantedBy=multi-user.target

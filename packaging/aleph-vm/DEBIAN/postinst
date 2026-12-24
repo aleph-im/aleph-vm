@@ -74,6 +74,10 @@ if ! [[ -v container ]]; then
     fi
   done
 
+  # Apply the packaged journald size cap immediately on existing nodes, not
+  # only after the next reboot.
+  systemctl restart systemd-journald.service || true
+
   systemctl daemon-reload
   systemctl enable aleph-vm-supervisor.service aleph-vm-agent.service
   systemctl restart aleph-vm-supervisor.service

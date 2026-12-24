@@ -15,5 +15,11 @@ RestartPreventExitStatus=0 130 143
 RestartSec=10s
 TimeoutStopSec=30s
 
+# Firecracker VMs run in this unit's cgroup and write console output to
+# journald. Keep a broken or hostile program from exhausting the journal and
+# the host's log pipeline.
+LogRateLimitIntervalSec=30s
+LogRateLimitBurst=2000
+
 [Install]
 WantedBy=multi-user.target

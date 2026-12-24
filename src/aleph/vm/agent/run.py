@@ -83,10 +83,10 @@ _START_POLL_TIMEOUT_SECONDS = 120.0
 _START_POLL_INTERVAL_SECONDS = 0.5
 
 
-async def build_asgi_scope(path: str, request: web.Request) -> dict[str, Any]:
+async def build_asgi_scope(path: str, request: web.Request, *, timeout: float | None = None) -> dict[str, Any]:
     # ASGI mandates lowercase header names
     headers = tuple((name.lower(), value) for name, value in request.raw_headers)
-    return {
+    scope: dict[str, Any] = {
         "type": "http",
         "path": path,
         "method": request.method,
@@ -94,14 +94,20 @@ async def build_asgi_scope(path: str, request: web.Request) -> dict[str, Any]:
         "headers": headers,
         "body": await request.read(),
     }
+    if timeout is not None:
+        scope["aleph.timeout"] = timeout
+    return scope
 
 
-async def build_event_scope(event) -> dict[str, Any]:
+async def build_event_scope(event, *, timeout: float | None = None) -> dict[str, Any]:
     """Build an ASGI scope for an event."""
-    return {
+    scope: dict[str, Any] = {
         "type": "aleph.message",
         "body": event,
     }
+    if timeout is not None:
+        scope["aleph.timeout"] = timeout
+    return scope
 
 
 def _is_spec_eligible(content) -> bool:
@@ -1038,8 +1044,8 @@ async def run_code_on_request(vm_hash: ItemHash, path: str, request: web.Request
         program_client=program_client,
     )
 
-    scope: dict = await build_asgi_scope(path, request)
     timeout = content.resources.seconds
+    scope: dict = await build_asgi_scope(path, request, timeout=timeout)
 
     try:
         # On-demand programs are recreated per request; the agent reaches their
@@ -1125,7 +1131,7 @@ async def run_code_on_event(
         program_client=program_client,
     )
 
-    scope: dict = await build_event_scope(event)
+    scope: dict = await build_event_scope(event, timeout=content.resources.seconds)
 
     try:
         if persistent:
