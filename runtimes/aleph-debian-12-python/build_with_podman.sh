@@ -52,27 +52,26 @@ if ! command -v podman >/dev/null 2>&1; then
 fi
 
 PODMAN_BIN="$(readlink -f "$(command -v podman)")"
+SAFE_PATH=""
 if [[ "$(id -u)" -eq 0 ]]; then
-  podman_cmd=("$PODMAN_BIN")
+  :
 elif command -v sudo >/dev/null 2>&1; then
   # sudo resets PATH on NixOS; keep only immutable/system entries so root
   # resolves podman and its helpers from the Nix store rather than a
   # user-writable directory.
-  safe_path=""
   IFS=: read -r -a path_entries <<< "$PATH"
   for entry in "${path_entries[@]}"; do
     [[ -n "$entry" ]] || continue
     resolved="$(readlink -f "$entry" 2>/dev/null || true)"
     case "$resolved" in
       /nix/store/*|/run/current-system/sw/bin|/run/wrappers/bin|/usr/bin|/bin|/usr/sbin|/sbin)
-        safe_path="${safe_path:+${safe_path}:}${resolved}"
+        SAFE_PATH="${SAFE_PATH:+${SAFE_PATH}:}${resolved}"
         ;;
     esac
   done
-  if [[ -z "$safe_path" ]]; then
-    safe_path="$(dirname "$PODMAN_BIN"):/run/current-system/sw/bin:/run/wrappers/bin:/usr/bin:/bin"
+  if [[ -z "$SAFE_PATH" ]]; then
+    SAFE_PATH="$(dirname "$PODMAN_BIN"):/run/current-system/sw/bin:/run/wrappers/bin:/usr/bin:/bin"
   fi
-  podman_cmd=(sudo env PATH="$safe_path" "$PODMAN_BIN")
 else
   echo "error: root privileges are required (sudo not found)." >&2
   exit 1
@@ -86,9 +85,53 @@ else
   echo "error: ALEPH_VM_RUNTIME_BUILD_IMAGE must be digest-pinned" >&2
   exit 2
 fi
+IMAGE_REPO="${IMAGE%%@*}"
+if [[ ! "$IMAGE_REPO" =~ ^[A-Za-z0-9._/-]+$ ]]; then
+  echo "error: invalid image repository: $IMAGE_REPO" >&2
+  exit 2
+fi
+
+# NixOS does not install /etc/containers/{policy.json,registries.conf} unless
+# the containers module is enabled. Point podman at temporary configs: reject
+# every image by default and allow only the pinned build image repository.
+CONFIG_DIR="$(mktemp -d)"
+trap 'rm -r -- "$CONFIG_DIR"' EXIT
+cat > "${CONFIG_DIR}/policy.json" <<EOF
+{
+  "default": [
+    {"type": "reject"}
+  ],
+  "transports": {
+    "docker": {
+      "${IMAGE_REPO}": [
+        {"type": "insecureAcceptAnything"}
+      ]
+    }
+  }
+}
+EOF
+cat > "${CONFIG_DIR}/registries.conf" <<'EOF'
+unqualified-search-registries = []
+
+[[registry]]
+prefix = "docker.io"
+location = "registry-1.docker.io"
+EOF
+
+run_podman() {
+  local env_args=(
+    CONTAINERS_POLICY_JSON="${CONFIG_DIR}/policy.json"
+    CONTAINERS_REGISTRIES_CONF="${CONFIG_DIR}/registries.conf"
+  )
+  if [[ "$(id -u)" -eq 0 ]]; then
+    env "${env_args[@]}" "$PODMAN_BIN" "$@"
+  else
+    sudo env PATH="$SAFE_PATH" "${env_args[@]}" "$PODMAN_BIN" "$@"
+  fi
+}
 
 echo "Building ${RUNTIME_DIR}/rootfs.squashfs in ${IMAGE}..."
-"${podman_cmd[@]}" run --rm --privileged \
+run_podman run --rm --privileged \
   -e DEBIAN_FRONTEND=noninteractive \
   -v "${RUNTIME_DIR}:/build" \
   -w /build \
