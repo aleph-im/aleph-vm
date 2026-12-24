@@ -1,6 +1,6 @@
 #!/bin/sh
 
-rm ./rootfs.squashfs
+rm -f ./rootfs.squashfs
 
 set -euf
 

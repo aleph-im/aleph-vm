@@ -1,0 +1,52 @@
+name: Build Python program runtime
+description: Build and verify the aleph-debian-12-python squashfs on an Ubuntu runner.
+
+inputs:
+  runtime-directory:
+    description: Runtime directory relative to the repository root
+    required: false
+    default: runtimes/aleph-debian-12-python
+
+outputs:
+  squashfs-path:
+    description: Absolute path to the built rootfs.squashfs
+    value: ${{ steps.build.outputs.squashfs-path }}
+  sha256:
+    description: SHA-256 of the built rootfs.squashfs
+    value: ${{ steps.build.outputs.sha256 }}
+
+runs:
+  using: composite
+  steps:
+    - name: Work around runner grub debconf lock
+      shell: bash
+      run: |
+        set -euo pipefail
+        sudo echo RESET grub-efi/install_devices | sudo debconf-communicate grub-pc
+
+    - name: Install runtime build dependencies
+      shell: bash
+      run: |
+        set -euo pipefail
+        sudo apt-get update
+        sudo apt-get install -y --no-install-recommends debootstrap squashfs-tools
+
+    - name: Build and verify rootfs
+      id: build
+      shell: bash
+      env:
+        RUNTIME_DIRECTORY: ${{ inputs.runtime-directory }}
+      run: |
+        set -euo pipefail
+        cd "$RUNTIME_DIRECTORY"
+        sudo ./create_disk_image.sh
+
+        # The packaged init scripts must be byte-identical to the checkout:
+        # fail the build if the squashfs contains stale code.
+        unsquashfs -cat rootfs.squashfs sbin/init | cmp -s - init0.sh
+        unsquashfs -cat rootfs.squashfs root/init1.py | cmp -s - init1.py
+
+        sha256sum rootfs.squashfs > rootfs.squashfs.sha256
+        sha256="$(cut -d ' ' -f1 rootfs.squashfs.sha256)"
+        echo "squashfs-path=$(pwd)/rootfs.squashfs" >> "$GITHUB_OUTPUT"
+        echo "sha256=${sha256}" >> "$GITHUB_OUTPUT"
