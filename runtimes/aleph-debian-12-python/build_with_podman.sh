@@ -86,7 +86,12 @@ else
   exit 2
 fi
 IMAGE_REPO="${IMAGE%%@*}"
-if [[ ! "$IMAGE_REPO" =~ ^[A-Za-z0-9._/-]+$ ]]; then
+# Remove the tag (if any) without mangling a registry port such as :5000.
+IMAGE_LAST_COMPONENT="${IMAGE_REPO##*/}"
+if [[ "$IMAGE_LAST_COMPONENT" == *:* ]]; then
+  IMAGE_REPO="${IMAGE_REPO%:*}"
+fi
+if [[ ! "$IMAGE_REPO" =~ ^[A-Za-z0-9._:/-]+$ ]]; then
   echo "error: invalid image repository: $IMAGE_REPO" >&2
   exit 2
 fi
