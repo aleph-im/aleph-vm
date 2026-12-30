@@ -219,10 +219,14 @@ async def _reconcile_forwards(supervisor: Supervisor, vm_id: VmId, desired_specs
 
 
 async def reconcile_port_forwards(supervisor: Supervisor, vm_id: VmId, content, *, strict: bool = False) -> None:
-    """Drive the hypervisor's forwards to match the aggregate settings.
+    """Drive the hypervisor's forwards to match the workload's desired set.
 
     Agent policy half of the old fetch_port_redirect_config_and_setup: compute
     the desired set, then converge through ``_reconcile_forwards``.
+
+    A V-PROGRAM's desired set is its manifest's attestation port alone: the
+    aggregate and always-SSH policy of instances must never apply to it. A
+    manifest fetch failure always raises (VmSetupError), whatever ``strict=``.
 
     ``strict=`` follows ``resolve_port_forwards``' contract and the caller's
     situation: a caller reconciling a VM that already has forwards (the
@@ -234,6 +238,10 @@ async def reconcile_port_forwards(supervisor: Supervisor, vm_id: VmId, content, 
     nothing to tear down yet, and the SSH-only fallback at least makes the
     VM reachable, mirroring the create path.
     """
+    if isinstance(content, VerifiableProgramContent):
+        attest_port = await resolve_vprogram_attestation_port(content)
+        await reconcile_vprogram_port_forwards(supervisor, vm_id, attest_port)
+        return
     await _reconcile_forwards(supervisor, vm_id, await resolve_instance_desired_forwards(vm_id, content, strict=strict))
 
 
@@ -291,18 +299,14 @@ async def reconcile_adopted_port_forwards(supervisor: Supervisor, registry: Agen
     vm_id = VmId(str(vm_hash))
     content = record.message
     try:
-        if isinstance(content, VerifiableProgramContent):
-            attest_port = await resolve_vprogram_attestation_port(content)
-            await reconcile_vprogram_port_forwards(supervisor, vm_id, attest_port)
-        elif _is_spec_eligible(content):
+        if isinstance(content, VerifiableProgramContent) or _is_spec_eligible(content):
             # strict: a failed aggregate fetch must skip healing, not converge
             # the VM onto the SSH-only fallback set (which would remove the
             # user's aggregate-declared forwards on a transient CCN error).
-            # A failed runtime-manifest fetch (SNP instances) skips the same
-            # way, so healing never strips the attestation mapping either.
-            await _reconcile_forwards(
-                supervisor, vm_id, await resolve_instance_desired_forwards(vm_id, content, strict=True)
-            )
+            # A failed runtime-manifest fetch (SNP instances, V-PROGRAMs)
+            # skips the same way, so healing never strips the attestation
+            # mapping either.
+            await reconcile_port_forwards(supervisor, vm_id, content, strict=True)
         # Programs get no agent-side forwards: nothing to heal.
     except Exception:
         logger.warning("Could not reconcile port forwards for adopted VM %s; left as found", vm_hash, exc_info=True)
