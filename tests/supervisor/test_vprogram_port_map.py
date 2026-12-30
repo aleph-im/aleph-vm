@@ -16,6 +16,7 @@ from aleph_message.models import VerifiableProgramMessage, parse_message
 
 from aleph.vm.agent.run import (
     create_vm_execution,
+    reconcile_port_forwards,
     reconcile_vprogram_port_forwards,
     start_persistent_vm,
 )
@@ -160,6 +161,21 @@ async def test_reconcile_vprogram_no_attestation_port_is_noop():
     await reconcile_vprogram_port_forwards(supervisor, VmId("deadbeef"), None)
     assert supervisor.add_port_forward_calls == []
     assert await supervisor.list_port_forwards(VmId("deadbeef")) == []
+
+
+@pytest.mark.asyncio
+async def test_reconcile_port_forwards_maps_only_the_vprogram_attestation_port(mocker):
+    """The instance policy (aggregate plus SSH) never applies to a V-PROGRAM."""
+    message = load_vprogram_message()
+    vm_id = VmId(str(message.item_hash))
+    mocker.patch("aleph.vm.agent.run.get_user_settings", new_callable=AsyncMock, return_value={})
+    mocker.patch("aleph.vm.agent.run.resolve_vprogram_attestation_port", return_value=ATTEST_PORT)
+    supervisor = FakeSupervisor(_running_vm_info(vm_id))
+    await supervisor.add_port_forward(PortForwardSpec(vm_id, HostPort(0), GuestPort(22), Protocol.TCP))
+
+    await reconcile_port_forwards(supervisor, vm_id, message.content, strict=True)
+
+    assert [info.vm_port for info in await supervisor.list_port_forwards(vm_id)] == [ATTEST_PORT]
 
 
 async def _start_persistent(vm_hash, supervisor, registry):
