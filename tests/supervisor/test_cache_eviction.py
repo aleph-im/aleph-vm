@@ -923,3 +923,62 @@ def test_the_bytes_a_ceiling_download_writes_are_counted_as_they_land(pools, mon
     chunked.write_bytes(b"x" * 4096)
 
     assert evict_caches(registry) == [old]
+
+
+@pytest.mark.parametrize("length", [None, 1, 4096])
+def test_full_filesystem_refuses_before_reserving(pools, monkeypatch, length):  # noqa: F811
+    monkeypatch.setattr(settings, "CACHE_BUDGET", "8192")
+    disk = shutil.disk_usage(pools["code"])._replace(free=0)
+    monkeypatch.setattr(cache_module.shutil, "disk_usage", lambda _path: disk)
+    with pytest.raises(InsufficientResourcesError):
+        admit_download(AgentVmRegistry(), pools["code"] / "new.part", length)
+    assert storage_module.reserved_downloads() == {}
+
+
+def test_shared_filesystem_counts_only_unwritten_bytes_across_roots(pools, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(settings, "CACHE_BUDGET", "32768")
+    registry = AgentVmRegistry()
+    part = pools["code"] / "first.part"
+    part.write_bytes(b"x" * 4096)
+    written = cache_module.file_size_bytes(part)
+    storage_module.reserve_download(part, written + 2048, measured=True)
+    disk = shutil.disk_usage(pools["data"])._replace(free=6144)
+    monkeypatch.setattr(cache_module.shutil, "disk_usage", lambda _path: disk)
+    target = pools["data"] / "second.part"
+    with pytest.raises(InsufficientResourcesError):
+        admit_download(registry, target, 4097)
+    assert target not in storage_module.reserved_downloads()
+    admit_download(registry, target, 4096)
+    assert storage_module.reserved_downloads()[target].size_bytes == 4096
+
+
+def test_unknown_length_does_not_require_the_entire_cap_to_be_free(pools, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(settings, "CACHE_BUDGET", "8192")
+    disk = shutil.disk_usage(pools["runtime"])._replace(free=1024)
+    monkeypatch.setattr(cache_module.shutil, "disk_usage", lambda _path: disk)
+    target = pools["runtime"] / "small.part"
+    admit_download(AgentVmRegistry(), target, None, 100 * 1024**3)
+    assert target in storage_module.reserved_downloads()
+
+
+def test_physically_impossible_download_keeps_existing_entry(pools, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(settings, "CACHE_BUDGET", "8192")
+    cache_module.record_live_snapshot(set())
+    old = _entry(pools["code"], "old", size=4096, age=1000)
+    disk = shutil.disk_usage(pools["code"])._replace(free=1)
+    monkeypatch.setattr(cache_module.shutil, "disk_usage", lambda _path: disk)
+    with pytest.raises(InsufficientResourcesError):
+        admit_download(AgentVmRegistry(), pools["code"] / "new.part", 8192)
+    assert old.exists()
+
+
+def test_eviction_must_actually_free_room(pools, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(settings, "CACHE_BUDGET", "8192")
+    cache_module.record_live_snapshot(set())
+    _entry(pools["code"], "old", size=8192, age=1000)
+    disk = shutil.disk_usage(pools["code"])._replace(free=1)
+    monkeypatch.setattr(cache_module.shutil, "disk_usage", lambda _path: disk)
+    monkeypatch.setattr(cache_module, "evict_caches", lambda *_args, **_kwargs: [])
+    with pytest.raises(InsufficientResourcesError):
+        admit_download(AgentVmRegistry(), pools["code"] / "new.part", 4096)
+    assert storage_module.reserved_downloads() == {}
