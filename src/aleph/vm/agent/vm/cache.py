@@ -745,6 +745,33 @@ def _may_evict_for_admission(registry: AgentVmRegistry) -> bool:
     return True
 
 
+def _check_cache_space(root: Path, free: int, content_length: int | None) -> None:
+    """Check actual headroom in addition to each root's logical budget.
+
+    Cache roots can share a device. The filesystem already accounts for
+    allocated blocks, so subtract only the unwritten part of known lengths.
+    Unknown-length estimates continue to count against their root budget,
+    but must not monopolise a small disk on the strength of a ceiling.
+    """
+    required = content_length if content_length is not None else 1
+    measured = {path: r.size_bytes for path, r in reserved_downloads().items() if r.measured}
+    if measured:
+        try:
+            device = root.stat().st_dev
+            for path, size in measured.items():
+                if path.parent.stat().st_dev == device:
+                    free -= max(0, size - file_size_bytes(path))
+        except OSError:
+            logger.warning("Could not account for all in-flight downloads on %s", root, exc_info=True)
+    if required > max(0, free):
+        msg = f"Insufficient filesystem space for download in {root}"
+        raise InsufficientResourcesError(
+            msg,
+            required={"disk_mib": (required + MIB - 1) // MIB},
+            available={"disk_mib": max(0, free) // MIB},
+        )
+
+
 def admit_download(
     registry: AgentVmRegistry,
     tmp_path: Path,
@@ -790,7 +817,8 @@ def admit_download(
     try:
         # Read once and carried down: everything below is a share of this
         # figure, and a second read is a second chance to fail.
-        total = cache_disk_total(root)
+        disk = shutil.disk_usage(str(root))
+        total = disk.total
     except OSError:
         logger.warning("Cache directory %s is not accessible; admitting the download", root, exc_info=True)
         if content_length is not None:
@@ -798,6 +826,7 @@ def admit_download(
         return
     budget = parse_budget(settings.CACHE_BUDGET, total)
     if content_length is None:
+        _check_cache_space(root, disk.free, None)
         _admit_unknown_length(tmp_path, root, total, budget, max_bytes)
         return
     entries = cache_entries(root)
@@ -816,10 +845,19 @@ def admit_download(
             required={"disk_mib": content_length // MIB},
             available={"disk_mib": free // MIB},
         )
+    # Do not evict for a download that cannot fit even in the best case.
+    _check_cache_space(root, disk.free + evictable, content_length)
     if may_evict:
         release_parent_devices(
             evict_caches(registry, needed={root: content_length}, reclaim_retained=False),
         )
+        if evictable:
+            # Only credit eviction after the filesystem confirms the space.
+            try:
+                disk = shutil.disk_usage(str(root))
+            except OSError:
+                logger.warning("Using pre-eviction free space for %s", root, exc_info=True)
+            _check_cache_space(root, disk.free, content_length)
     reserve_download(tmp_path, content_length, measured=True)
 
 
