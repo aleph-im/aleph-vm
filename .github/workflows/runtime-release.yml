@@ -1,7 +1,9 @@
+---
 # Build the classic Python program runtime, optionally publishing it to Aleph.
 # Publishing requires the repository secret ALEPH_RUNTIME_RELEASE_PRIVATE_KEY,
 # holding the private key of the runtime owner (or a delegated signer).
 name: Build and publish Python runtime
+
 
 on:
   workflow_dispatch:
@@ -40,12 +42,15 @@ on:
         default: ""
         type: string
 
+
 permissions:
   contents: read
+
 
 concurrency:
   group: runtime-release
   cancel-in-progress: false
+
 
 jobs:
   build:

@@ -1,11 +1,14 @@
+---
 name: Build Python program runtime
 description: Build and verify the aleph-debian-12-python squashfs on an Ubuntu runner.
+
 
 inputs:
   runtime-directory:
     description: Runtime directory relative to the repository root
     required: false
     default: runtimes/aleph-debian-12-python
+
 
 outputs:
   squashfs-path:
@@ -14,6 +17,7 @@ outputs:
   sha256:
     description: SHA-256 of the built rootfs.squashfs
     value: ${{ steps.build.outputs.sha256 }}
+
 
 runs:
   using: composite
